@@ -1,0 +1,210 @@
+"""Automated tests for health scoring, alert deduplication, offline detection, auth, and simulator control."""
+
+from datetime import datetime, timedelta, timezone
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def test_authentication_and_safety_boundaries(client):
+    # Unauthenticated telemetry rejected
+    r_no_key = client.post("/api/v1/telemetry", json={})
+    assert r_no_key.status_code == 401
+
+    # Unauthenticated protected endpoints rejected
+    assert client.put("/api/v1/settings", json={"tariff_inr_per_kwh": 9.0}).status_code == 401
+    assert client.post("/api/v1/simulator/start", json={}).status_code == 401
+    assert client.post("/api/v1/simulator/stop", json={}).status_code == 401
+    assert client.post("/api/v1/simulator/scenario", json={"scenario": "normal"}).status_code == 401
+    assert client.post("/api/v1/simulator/control", json={"relay_status": "OFF"}).status_code == 401
+    assert client.post("/api/v1/alerts/1/acknowledge").status_code == 401
+
+
+def test_physical_relay_disabled_and_simulator_controls_work(client, operator_headers):
+    # Physical relay endpoint must remain disabled (403)
+    phys = client.post("/api/v1/devices/retroguard-demo-001/relay", headers=operator_headers, json={"relay_status": "OFF"})
+    assert phys.status_code == 403
+    assert phys.get_json()["error"] == "PHYSICAL_CONTROL_DISABLED"
+
+    # Simulator control attempting hardware target must also be rejected (403)
+    hw_attempt = client.post(
+        "/api/v1/simulator/control",
+        headers=operator_headers,
+        json={"target": "hardware", "relay_status": "OFF"},
+    )
+    assert hw_attempt.status_code == 403
+
+    # Simulator start/scenario/control/stop work and log commands
+    assert client.post("/api/v1/simulator/start", headers=operator_headers, json={"interval_seconds": 1.5}).status_code == 200
+    scen = client.post("/api/v1/simulator/scenario", headers=operator_headers, json={"scenario": "overheating"})
+    assert scen.status_code == 200
+    assert scen.get_json()["simulator"]["scenario"] == "overheating"
+
+    ctrl = client.post("/api/v1/simulator/control", headers=operator_headers, json={"relay_status": "OFF"})
+    assert ctrl.status_code == 200
+    assert ctrl.get_json()["simulator"]["relay_status"] == "OFF"
+
+    assert client.post("/api/v1/simulator/stop", headers=operator_headers, json={}).status_code == 200
+
+    cmds = client.get("/api/v1/simulator/commands?device_id=retroguard-demo-001").get_json()
+    assert cmds["count"] == 4
+
+
+def test_health_scoring_and_alert_deduplication_and_ack(client, device_headers, operator_headers):
+    now = datetime.now(timezone.utc)
+
+    # Fewer than 3 valid samples -> insufficient_data
+    client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "sample_id": "h-1",
+            "source": "simulator",
+            "timestamp": _iso(now - timedelta(seconds=10)),
+            "voltage": 5.0,
+            "current": 0.25,
+            "temperature": 30.0,
+            "vibration": 0.06,
+            "relay_status": "ON",
+        },
+    )
+    h1 = client.get("/api/v1/devices/retroguard-demo-001/health").get_json()
+    assert h1["health_status"] == "insufficient_data"
+    assert h1["health_score"] is None
+
+    # Send 3 consecutive overheating + high-vibration frames -> deduplicated alerts (1 per fault type, occurrence_count incremented)
+    for idx in range(3):
+        client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-demo-001",
+                "sample_id": f"fault-{idx}",
+                "source": "simulator",
+                "timestamp": _iso(now - timedelta(seconds=6 - idx * 2)),
+                "voltage": 5.0,
+                "current": 0.35,
+                "temperature": 52.0 + idx,
+                "vibration": 0.62,
+                "relay_status": "ON",
+            },
+        )
+
+    health = client.get("/api/v1/devices/retroguard-demo-001/health").get_json()
+    assert health["health_status"] == "critical"
+    assert health["health_score"] is not None and health["health_score"] < 60.0
+    assert any("configured demonstration threshold" in r for r in health["reasons"])
+
+    alerts_resp = client.get("/api/v1/alerts?device_id=retroguard-demo-001&status=active").get_json()
+    overheat_alerts = [a for a in alerts_resp["alerts"] if a["alert_type"] == "overheating"]
+    assert len(overheat_alerts) == 1  # Deduplicated!
+    assert overheat_alerts[0]["occurrence_count"] == 3
+
+    # Acknowledge the overheating alert
+    alert_id = overheat_alerts[0]["id"]
+    ack = client.post(f"/api/v1/alerts/{alert_id}/acknowledge", headers=operator_headers)
+    assert ack.status_code == 200
+    assert ack.get_json()["alert"]["acknowledged"] is True
+
+    # Normal reading resolves active overheating & vibration alerts
+    client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "sample_id": "recover-1",
+            "source": "simulator",
+            "timestamp": _iso(now),
+            "voltage": 5.0,
+            "current": 0.25,
+            "temperature": 31.0,
+            "vibration": 0.06,
+            "relay_status": "ON",
+        },
+    )
+    active_after = client.get("/api/v1/alerts?device_id=retroguard-demo-001&status=active").get_json()
+    assert all(a["alert_type"] not in {"overheating", "abnormal_vibration"} for a in active_after["alerts"])
+
+
+def test_device_offline_detection_and_settings_update(client, device_headers, operator_headers):
+    # Update settings tariff and offline timeout
+    upd = client.put(
+        "/api/v1/settings",
+        headers=operator_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "tariff_inr_per_kwh": 8.25,
+            "offline_timeout_seconds": 10,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.get_json()["settings"]["tariff_inr_per_kwh"] == 8.25
+
+    # Ingest an old reading (60s ago) -> triggers offline detection when status/latest queried
+    old_ts = datetime.now(timezone.utc) - timedelta(seconds=60)
+    client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "sample_id": "stale-1",
+            "source": "simulator",
+            "timestamp": _iso(old_ts),
+            "voltage": 5.0,
+            "current": 0.25,
+            "temperature": 29.5,
+            "vibration": 0.08,
+            "relay_status": "ON",
+        },
+    )
+
+    status_resp = client.get("/api/v1/devices/retroguard-demo-001/status").get_json()
+    assert status_resp["is_online"] is False
+
+    latest_resp = client.get("/api/v1/devices/retroguard-demo-001/latest").get_json()
+    assert latest_resp["is_live"] is False
+    assert latest_resp["is_stale"] is True
+
+    offline_alerts = client.get("/api/v1/alerts?device_id=retroguard-demo-001&status=active").get_json()["alerts"]
+    assert any(a["alert_type"] == "device_offline" for a in offline_alerts)
+
+
+def test_production_safety_blocks_default_credentials(monkeypatch):
+    import pytest
+    from app.config import Config
+
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="Production startup blocked"):
+        Config.validate_production_safety()
+
+
+def test_require_read_auth_protects_telemetry_and_allows_authenticated_access(
+    app, client, device_headers, operator_headers
+):
+    from app.config import _normalize_database_url
+
+    assert _normalize_database_url("postgres://u:p@host:5432/db") == "postgresql+psycopg://u:p@host:5432/db"
+    assert _normalize_database_url("postgresql://u:p@host:5432/db") == "postgresql+psycopg://u:p@host:5432/db"
+
+    app.config["REQUIRE_READ_AUTH"] = True
+
+    # Health remains public for Render health checks
+    assert client.get("/api/v1/health").status_code == 200
+
+    # Private telemetry, history, alerts, reports, and simulator state blocked without auth
+    assert client.get("/api/v1/devices").status_code == 401
+    assert client.get("/api/v1/devices/retroguard-demo-001/latest").status_code == 401
+    assert client.get("/api/v1/devices/retroguard-demo-001/report.pdf").status_code == 401
+    assert client.get("/api/v1/alerts").status_code == 401
+    assert client.get("/api/v1/simulator/state").status_code == 401
+
+    # Virtual Arduino can still sync simulator state using X-Device-Key
+    assert client.get("/api/v1/simulator/state", headers=device_headers).status_code == 200
+
+    # Signed-in operator can access all read endpoints cleanly
+    assert client.get("/api/v1/devices", headers=operator_headers).status_code == 200
+    assert client.get("/api/v1/devices/retroguard-demo-001/latest", headers=operator_headers).status_code == 200
+    assert client.get("/api/v1/alerts", headers=operator_headers).status_code == 200

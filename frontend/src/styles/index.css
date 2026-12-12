@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --rg-bg: #F8FAFC;
+    --rg-card: #FFFFFF;
+    --rg-emerald: #10B981;
+    --rg-blue: #3B82F6;
+    --rg-violet: #8B5CF6;
+    --rg-cyan: #06B6D4;
+    --rg-amber: #F59E0B;
+    --rg-red: #EF4444;
+    --rg-champagne: #FFF4DF;
+    --rg-text: #0F172A;
+    --rg-muted: #64748B;
+  }
+
+  body {
+    font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: #F8FAFC;
+    color: #0F172A;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid #06B6D4;
+    outline-offset: 2px;
+  }
+}
+
+.rg-surface-mint {
+  background: linear-gradient(135deg, #FFFFFF 0%, #ECFDF5 100%);
+}
+
+.rg-surface-sky {
+  background: linear-gradient(135deg, #FFFFFF 0%, #EFF6FF 65%, #ECFEFF 100%);
+}
+
+.rg-surface-lavender {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F5F3FF 100%);
+}
+
+.rg-surface-champagne {
+  background: linear-gradient(135deg, #FFFFFF 0%, #FFF4DF 100%);
+}
+
+.rg-glass {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.rg-card {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  border-radius: 1.25rem;
+  box-shadow: 0 8px 28px -12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.rg-reduced-motion *,
+.rg-reduced-motion *::before,
+.rg-reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+  .rg-card {
+    box-shadow: none !important;
+    border: 1px solid #CBD5E1 !important;
+    break-inside: avoid;
+  }
+}

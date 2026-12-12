@@ -1,0 +1,48 @@
+# Environment & Secrets (never commit real credentials)
+.env
+.env.*
+!.env.example
+
+# Python / Backend / Simulator
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+venv/
+.venv/
+env/
+backend/instance/
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.sql
+*.log
+
+# Regenerable serialized AI model artifacts (retrained reproducibly on build/start)
+*.joblib
+*.pkl
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.vite/
+*.tsbuildinfo
+
+# Generated reports & private exports
+*.pdf
+*.csv
+!docs/**/*.pdf
+!docs/**/*.csv
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

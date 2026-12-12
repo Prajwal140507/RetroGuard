@@ -1,0 +1,67 @@
+# RetroGuard — Development Progress Checklist
+
+Track every phase from workspace setup to cloud readiness and future hardware documentation.
+
+---
+
+## Phase 1 — Workspace Inspection, Structure & Architecture
+- [x] Inspect workspace (`c:\Users\prajw\OneDrive\Desktop`)
+- [x] Verify available development tools (Python 3.14.7, pip 26.3, venv, winget; Node.js & Git pending user-approved install)
+- [x] Create `RetroGuard/` project folder structure
+- [x] Establish architecture and dependency choices (`docs/ARCHITECTURE.md`)
+- [x] Create root configuration templates (`.gitignore`, `.env.example`, `README.md`, `firmware/README.md`)
+
+## Phase 2 — Local Flask Backend & Database
+- [x] Create Python virtual environment and verify package compatibility on Python 3.14.7
+- [x] Pin verified dependencies in `backend/requirements.txt`
+- [x] Implement SQLAlchemy models (devices, readings, energy records, alerts, health records, status history, simulator commands, settings, authorized users)
+- [x] Set up database migrations (`backend/migrations/`)
+- [x] Implement telemetry ingestion, validation, deduplication, power/energy/cost calculation, and REST API endpoints (`/api/v1/...`)
+- [x] Write and run automated backend tests (`pytest` — 9/9 passed) and document API (`docs/API.md`)
+
+## Phase 3 — Virtual Arduino Simulator
+- [x] Build `simulator/config.py` with standardized port `5000` and environment configuration
+- [x] Build `simulator/scenarios.py` supporting all 13 scenarios with realistic fluctuations, thermal inertia, and dynamic RMS vibration
+- [x] Build `simulator/virtual_arduino.py` with HTTP REST transport, `X-Device-Key`, duplicate-safe retries, bounded reconnection, and backend state sync
+- [x] Write and pass simulator unit + live HTTP integration tests (`simulator/tests/test_scenarios_and_client.py` — 12/12 total suite passed)
+- [x] Verify end-to-end `Virtual Arduino → Flask API → SQLite → Analytics → Alerts` pipeline and persistence across backend restart
+- [x] Document simulator (`simulator/README.md`) and Phase 4 frontend contract (`docs/FRONTEND_CONTRACT.md`)
+
+## Phase 4 — Animated Frontend Core (Complete UI & Live API Integration)
+- [x] Verify Node.js LTS (`v26.15.0`) & npm (`11.21.3`) installation (with user approval)
+- [x] Initialize React + TypeScript + Vite + Tailwind CSS + Motion + Lucide + Recharts PWA (`frontend/`)
+- [x] Implement bright light theme (`#F8FAFC`, `#FFFFFF`, `#10B981`, `#3B82F6`, `#8B5CF6`, `#F59E0B`, `#EF4444`), reduced-motion support, and responsive navigation (mobile bottom bar + More drawer + desktop sidebar)
+- [x] Build all 11 screens connected to the live Flask backend (`http://127.0.0.1:5000`): Splash, Home Dashboard, Live Monitoring, Health & Intelligence, Energy & Cost (₹), Alerts & Notifications, Appliance Control (simulator-only), History & Reports (CSV + Print/PDF), Virtual Arduino Lab (13 scenarios + sliders), Settings, and About RetroGuard
+- [x] Verify TypeScript check & Vite production build (`npm.cmd run build` succeeded) and launch dev server on `http://localhost:5173/`
+
+## Phase 5 — Intelligence, Energy, Alerts, Control, History & Lab (Completed)
+- [x] Upgrade Health & Intelligence engine with voltage stability, operating patterns, `score_factors`, `health_history`, and structured `advisories`
+- [x] Implement separate experimental `scikit-learn` Isolation Forest AI anomaly detection module (`ai_anomaly.py`) with reproducible simulated training/evaluation splits, `joblib` persistence, z-score deviation attribution, and failure fallback
+- [x] Upgrade Energy Analytics with `yesterday`, `custom_range`, `min/max/avg` power stats, and operating duration
+- [x] Upgrade Smart Alerts (`ai_anomaly` alerts, recovery resolution, `frequency` analytics, optional browser alerts while tab is open)
+- [x] Implement downloadable formatted PDF reports (`report_service.py` via ReportLab) with embedded chart and page numbers + filtered CSV exports
+- [x] Add Guided Demonstration Mode to Virtual Arduino Lab, pagination to History, and AI Insights UI
+- [x] Run expanded automated tests (`15/15` pytest passed), production build (`1.16s`), live PDF/CSV verification, and desktop/mobile browser E2E verification
+
+## Phase 6 — UI/UX Polish, Responsiveness & Production Verification (Completed)
+- [x] Harden production credential safety (`Config.validate_production_safety()`) and add `flask --app run.py reset-operator` CLI
+- [x] Add lazy-loaded screen splitting (`index.js` reduced from `140.17 kB` to `62.53 kB`), `AbortController` polling cancellation, and duplicate-request guard
+- [x] Build fullscreen **Presentation Mode** with Start/Pause/Stop/Reset guided demo and polished **Operator Sign-In** (password visibility toggle, session expiry notice, CLI reset guidance)
+- [x] Generate real PNG PWA icons (`192x192`, `512x512`), `offline.html` fallback, and `sw.js` update lifecycle
+- [x] Add collapsible desktop sidebar (`272px` ↔ `80px`), `:focus-visible` keyboard ring, `sr-only` chart summaries, and Cyan/Champagne accents
+- [x] Create `start_retroguard.ps1` one-command Windows launcher and verify all 16 `pytest` checks, production preview (`4173`), PDF/CSV reports, and 7 viewports (`360px–1920px`)
+
+## Phase 7 — GitHub & Render Cloud Preparation (Completed — Ready for Phase 8 Approval)
+- [x] Install official Git for Windows (`v2.56.1.2`) and initialize repository on `main` branch
+- [x] Harden `.gitignore` and `.env.example`, add `backend/gunicorn.conf.py`, `REQUIRE_READ_AUTH` production protection, and PostgreSQL URL/pool config
+- [x] Create `render.yaml` Blueprint (Backend, Static PWA, PostgreSQL) and `.github/workflows/ci.yml`
+- [x] Write `deployment/CLOUD_DEPLOYMENT.md`, `deployment/BACKUP_AND_RECOVERY.md`, `deployment/SECURITY_AUDIT.md`, and update `firmware/README.md` & `README.md`
+- [x] Verify `17/17` pytest checks, `1.89s` Vite production build, and `0` leaked secrets in bundle/staged files
+- [x] Configure local Git identity (`Prajwal Reddy` / `reddy2007may@gmail.com`) and create clean initial local commit on `main`
+- [ ] Request explicit user approval before publishing private `Prajwal140507/RetroGuard` to GitHub or deploying to Render
+
+## Phase 8 — Cloud Deployment & Verification (After Approval)
+- [ ] Deploy backend (and frontend) and verify health check, PostgreSQL migrations, and simulator-to-cloud flow
+
+## Phase 9 — Future Arduino Integration Documentation
+- [ ] Complete `firmware/README.md` (UNO R4 WiFi HTTPS flow, UNO R4 Minima gateway architecture, sensor units, calibration, safety rules)
