@@ -58,8 +58,8 @@ class Config:
     }
 
     # Authentication keys (configured via environment)
-    DEVICE_INGEST_KEY = os.getenv("DEVICE_INGEST_KEY", "retroguard-demo-device-key-change-me")
-    ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "retroguard-local-admin-key-change-me")
+    DEVICE_INGEST_KEY = os.getenv("DEVICE_INGEST_KEY", "retroguard-demo-device-key-change-me").strip()
+    ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "retroguard-local-admin-key-change-me").strip()
     OPERATOR_USERNAME = os.getenv("OPERATOR_USERNAME", "operator")
     OPERATOR_PASSWORD = os.getenv("OPERATOR_PASSWORD", "retroguard-demo-pass")
     AUTH_TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "43200"))

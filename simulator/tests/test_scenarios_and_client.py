@@ -332,3 +332,29 @@ def test_offline_detection_reconnection_and_unreachable_recovery(tmp_path):
     finally:
         client.close()
 
+
+def test_cloud_env_isolation_and_wake_backend(tmp_path, monkeypatch):
+    cloud_env = tmp_path / ".env.cloud"
+    cloud_env.write_text(
+        "SIMULATOR_BACKEND_URL=https://retroguard-backend.onrender.com\n"
+        "SIMULATOR_DEVICE_ID=retroguard-demo-001\n"
+        "DEVICE_INGEST_KEY=cloud-secret-placeholder\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("SIMULATOR_REQUEST_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("SIMULATOR_MAX_RETRIES", raising=False)
+
+    cfg = SimulatorConfig.from_env(str(cloud_env))
+    assert cfg.backend_url == "https://retroguard-backend.onrender.com"
+    assert cfg.request_timeout_seconds == 20.0
+    assert cfg.max_retries == 4
+    assert cfg.device_ingest_key == "cloud-secret-placeholder"
+
+    # Unreachable backend wake_backend returns False cleanly without crashing
+    bad_cfg = SimulatorConfig(backend_url="http://127.0.0.1:1", request_timeout_seconds=0.3, max_retries=1)
+    c = VirtualArduinoClient(config=bad_cfg)
+    try:
+        assert c.wake_backend() is False
+    finally:
+        c.close()
+

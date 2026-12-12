@@ -49,7 +49,15 @@ cd c:\Users\prajw\OneDrive\Desktop\RetroGuard
 .\backend\venv\Scripts\python.exe -m simulator.virtual_arduino
 ```
 
+### Connecting Virtual Arduino to Render Cloud Backend
+Keep your local `.env` untouched and launch cloud mode via:
+```powershell
+.\start_cloud_simulator.ps1
+```
+This prompts securely for your production `DEVICE_INGEST_KEY` (stored privately in gitignored `.env.cloud`), wakes the Render free-tier backend if asleep, and streams live HTTPS telemetry to `https://retroguard-backend.onrender.com`.
+
 ### Useful Simulator CLI Flags
+- `--env-file .env.cloud` — Load a separate environment file (keeps local `.env` intact)
 - `--url http://127.0.0.1:5000` — Override backend URL (e.g., to point at cloud Render later)
 - `--scenario overheating` — Start with a specific initial scenario
 - `--interval 1.5` — Override transmission interval in seconds

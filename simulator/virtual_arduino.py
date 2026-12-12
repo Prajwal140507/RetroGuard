@@ -74,6 +74,23 @@ class VirtualArduinoClient:
     def close(self) -> None:
         self.session.close()
 
+    def wake_backend(self) -> bool:
+        """Probe /api/v1/health at startup so sleeping Render free-tier services wake cleanly."""
+        is_cloud = self.config.backend_url.startswith("https://")
+        wake_timeout = 65.0 if is_cloud else self.config.request_timeout_seconds
+        if is_cloud:
+            logger.info("Checking cloud backend health (Render free tier cold-start may take up to 60 s)...")
+        try:
+            resp = self.session.get(self.config.health_url, timeout=wake_timeout)
+            if resp.status_code == 200:
+                logger.info("Backend ready at %s (HTTP 200).", self.config.backend_url)
+                return True
+            logger.warning("Backend health check returned HTTP %s.", resp.status_code)
+            return False
+        except requests.RequestException as exc:
+            logger.warning("Initial backend wake check failed (%s); telemetry retry loop will keep trying.", exc)
+            return False
+
     def sync_state(self) -> dict[str, Any] | None:
         """Fetch simulator state from the backend without failing on transient outages."""
         if not self.sync_with_backend:
@@ -234,6 +251,7 @@ class VirtualArduinoClient:
             self.config.backend_url,
             self.mode,
         )
+        self.wake_backend()
         iteration = 0
         try:
             while not self._stop_requested:
@@ -270,6 +288,7 @@ class VirtualArduinoClient:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="RetroGuard Virtual Arduino Simulator")
+    parser.add_argument("--env-file", default=None, help="Optional env file path (e.g. .env.cloud) to isolate cloud settings from .env")
     parser.add_argument("--url", default=None, help="Backend base URL (default from SIMULATOR_BACKEND_URL or http://127.0.0.1:5000)")
     parser.add_argument("--device-id", default=None, help="Device ID (default retroguard-demo-001)")
     parser.add_argument("--interval", type=float, default=None, help="Transmission interval in seconds (default 2.0)")
@@ -284,7 +303,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def main() -> int:
     configure_logging()
     args = _build_arg_parser().parse_args()
-    base = SimulatorConfig()
+    base = SimulatorConfig.from_env(args.env_file)
     cfg = SimulatorConfig(
         backend_url=(args.url or base.backend_url).rstrip("/"),
         device_id=args.device_id or base.device_id,
