@@ -377,6 +377,7 @@ export function useRetroGuardData(): RetroGuardStore {
         return;
       }
       if (err instanceof ApiError && err.status === 401) {
+        authRef.current = false;
         setBackendConnected(true);
         setStoredOperatorSession(null, null);
         setOperatorAuthenticated(false);
@@ -420,6 +421,7 @@ export function useRetroGuardData(): RetroGuardStore {
           return;
         }
         if (err instanceof ApiError && err.status === 401) {
+          authRef.current = false;
           setBackendConnected(true);
           setStoredOperatorSession(null, null);
           setOperatorAuthenticated(false);
@@ -671,6 +673,7 @@ export function useRetroGuardData(): RetroGuardStore {
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          authRef.current = false;
           setStoredOperatorSession(null, null);
           setOperatorAuthenticated(false);
           setOperatorUsername(null);
