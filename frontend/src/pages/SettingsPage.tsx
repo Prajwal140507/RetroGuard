@@ -31,6 +31,10 @@ export function SettingsPage({ store }: { store: RetroGuardStore }) {
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
+    setDeviceIdInput(store.deviceId);
+  }, [store.deviceId]);
+
+  useEffect(() => {
     if (!s) return;
     setApplianceName(s.appliance_name);
     setTariff(s.tariff_inr_per_kwh);
@@ -134,7 +138,31 @@ export function SettingsPage({ store }: { store: RetroGuardStore }) {
             />
           </div>
         </div>
-        <div className="mt-3 flex justify-end">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => store.switchOperatingMode("simulator")}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                store.operatingMode === "simulator"
+                  ? "bg-violet-600 text-white"
+                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Use Demo Mode (retroguard-demo-001)
+            </button>
+            <button
+              type="button"
+              onClick={() => store.switchOperatingMode("hardware")}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                store.operatingMode === "hardware"
+                  ? "bg-emerald-600 text-white"
+                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Use Hardware Mode (retroguard-hw-001)
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleSaveBackendUrl}

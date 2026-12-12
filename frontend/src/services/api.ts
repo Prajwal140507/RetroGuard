@@ -11,13 +11,18 @@ import type {
   HealthAnalysis,
   HistoryResponse,
   LatestTelemetryResponse,
+  LiveSnapshotResponse,
   SimulatorCommand,
   SimulatorState,
   TimeRange,
 } from "../types/retroguard";
 
+export const DEFAULT_DEMO_DEVICE_ID = "retroguard-demo-001";
+export const DEFAULT_HARDWARE_DEVICE_ID = "retroguard-hw-001";
+
 const STORAGE_BASE_URL_KEY = "retroguard_api_base_url";
 const STORAGE_DEVICE_ID_KEY = "retroguard_device_id";
+const STORAGE_SOURCE_MODE_KEY = "retroguard_source_mode";
 const SESSION_TOKEN_KEY = "retroguard_operator_token";
 const SESSION_USER_KEY = "retroguard_operator_user";
 
@@ -39,7 +44,7 @@ export function setConfiguredApiBaseUrl(url: string): void {
 }
 
 export function getConfiguredDeviceId(): string {
-  return localStorage.getItem(STORAGE_DEVICE_ID_KEY) || "retroguard-demo-001";
+  return localStorage.getItem(STORAGE_DEVICE_ID_KEY) || DEFAULT_DEMO_DEVICE_ID;
 }
 
 export function setConfiguredDeviceId(deviceId: string): void {
@@ -47,6 +52,26 @@ export function setConfiguredDeviceId(deviceId: string): void {
   if (cleaned) {
     localStorage.setItem(STORAGE_DEVICE_ID_KEY, cleaned);
   }
+}
+
+export function inferOperatingMode(deviceId: string): "simulator" | "hardware" {
+  const lowered = deviceId.trim().toLowerCase();
+  if (lowered.startsWith("retroguard-hw") || lowered.includes("-hw-") || lowered.endsWith("-hw") || lowered.includes("hardware")) {
+    return "hardware";
+  }
+  return "simulator";
+}
+
+export function getConfiguredSourceMode(deviceId = getConfiguredDeviceId()): "simulator" | "hardware" {
+  const stored = localStorage.getItem(STORAGE_SOURCE_MODE_KEY);
+  if (stored === "simulator" || stored === "hardware") {
+    return stored;
+  }
+  return inferOperatingMode(deviceId);
+}
+
+export function setConfiguredSourceMode(mode: "simulator" | "hardware"): void {
+  localStorage.setItem(STORAGE_SOURCE_MODE_KEY, mode);
 }
 
 export function getStoredOperatorSession(): { token: string | null; username: string | null } {
@@ -101,8 +126,24 @@ async function requestJson<T>(
   }
 
   const method = (options.method || "GET").toUpperCase();
+  const timeoutController = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => timeoutController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeoutMs = method === "POST" || method === "PUT" ? 15000 : 20000;
+  const timerId = window.setTimeout(() => timeoutController.abort(), timeoutMs);
+
   try {
-    const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
+    const response = await fetch(`${baseUrl}${path}`, {
+      ...options,
+      headers,
+      signal: timeoutController.signal,
+    });
     const text = await response.text();
     const parsed = text ? JSON.parse(text) : {};
 
@@ -125,7 +166,10 @@ async function requestJson<T>(
     return parsed as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
-      throw err;
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      throw new ApiError(408, "REQUEST_TIMEOUT", "Request timed out while waiting for the RetroGuard backend.");
     }
     if (err instanceof ApiError) throw err;
     if (recordLog && logObserver) {
@@ -137,6 +181,11 @@ async function requestJson<T>(
       });
     }
     throw new ApiError(0, "NETWORK_ERROR", "Unable to reach the RetroGuard backend API.");
+  } finally {
+    window.clearTimeout(timerId);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -165,6 +214,12 @@ export const retroApi = {
   getLatest: (deviceId: string, source = "all", signal?: AbortSignal) =>
     requestJson<LatestTelemetryResponse>(
       `/api/v1/devices/${encodeURIComponent(deviceId)}/latest?source=${encodeURIComponent(source)}`,
+      { signal }
+    ),
+
+  getLiveSnapshot: (deviceId: string, source = "all", signal?: AbortSignal) =>
+    requestJson<LiveSnapshotResponse>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/live-snapshot?source=${encodeURIComponent(source)}`,
       { signal }
     ),
 
@@ -241,13 +296,23 @@ export const retroApi = {
     return `${getConfiguredApiBaseUrl()}/api/v1/devices/${encodeURIComponent(deviceId)}/report.pdf?${params.toString()}`;
   },
 
-  getAlerts: (deviceId: string, status: "active" | "resolved" | "all" = "all", signal?: AbortSignal) =>
-    requestJson<{
+  getAlerts: (
+    deviceId: string,
+    status: "active" | "resolved" | "all" = "all",
+    source: string = "all",
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams({ device_id: deviceId, status });
+    if (source && source !== "all") {
+      params.set("source", source);
+    }
+    return requestJson<{
       alerts: AlertItem[];
       count: number;
       unacknowledged_active_count: number;
       frequency?: AlertFrequency;
-    }>(`/api/v1/alerts?device_id=${encodeURIComponent(deviceId)}&status=${status}`, { signal }),
+    }>(`/api/v1/alerts?${params.toString()}`, { signal });
+  },
 
   acknowledgeAlert: (alertId: number) =>
     requestJson<{ status: string; alert: AlertItem }>(
@@ -322,7 +387,7 @@ export const retroApi = {
       overrides?: Record<string, number> | null;
     }
   ) =>
-    requestJson<{ status: string; simulator: SimulatorState }>(
+    requestJson<{ status: string; simulator: SimulatorState; command?: SimulatorCommand }>(
       "/api/v1/simulator/control",
       {
         method: "POST",

@@ -83,6 +83,13 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
   useEffect(() => () => clearDemoTimer(), []);
 
   const exec = async (label: string, fn: () => Promise<void>) => {
+    if (store.operatingMode === "hardware") {
+      setStatusMsg({
+        tone: "error",
+        text: "Hardware Mode is active. Switch to Demo Mode (retroguard-demo-001) to run Virtual Arduino simulations.",
+      });
+      return false;
+    }
     setStatusMsg(null);
     try {
       const ok = await store.runProtectedAction(fn);
@@ -173,6 +180,24 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
           </button>
         </div>
       </div>
+
+      {store.operatingMode === "hardware" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-950">
+          <div>
+            <p className="font-bold">Hardware Mode Active ({store.deviceId}) — Simulator Controls Locked</p>
+            <p className="mt-0.5">
+              Simulator commands are strictly isolated from physical Arduino UNO R4 WiFi devices and cannot alter hardware data.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => store.switchOperatingMode("simulator")}
+            className="rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+          >
+            Switch to Demo Mode
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <StatusBanner
@@ -328,7 +353,7 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
 
       {/* Sensor Sliders, Scenario History & API Log */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <section className="rg-card p-5 lg:col-span-6">
+        <section className="rg-card min-w-0 p-5 lg:col-span-6">
           <div className="mb-4 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Sliders className="h-4 w-4 text-violet-600" />
@@ -389,18 +414,23 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  exec("Simulated Relay Toggle", () =>
-                    retroApi
-                      .controlSimulator(store.deviceId, {
-                        relay_status: sim?.relay_status === "ON" ? "OFF" : "ON",
-                      })
-                      .then(() => undefined)
-                  )
+                disabled={
+                  store.operatingMode === "hardware" ||
+                  store.relayCommandState.status === "sending" ||
+                  store.relayCommandState.status === "awaiting_simulator"
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                onClick={() =>
+                  void store.setSimulatorRelay((sim?.relay_status ?? "ON") === "ON" ? "OFF" : "ON")
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <Power className="h-3.5 w-3.5" /> Relay: {sim?.relay_status ?? "ON"}
+                <Power className="h-3.5 w-3.5" />{" "}
+                {store.relayCommandState.status === "sending" ||
+                store.relayCommandState.status === "awaiting_simulator"
+                  ? store.relayCommandState.targetRelay === "ON"
+                    ? "Starting..."
+                    : "Stopping..."
+                  : `Relay: ${store.deviceStatus?.device?.last_relay_status ?? sim?.relay_status ?? "ON"}`}
               </button>
               <button
                 type="button"
@@ -423,7 +453,7 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
         </section>
 
         {/* Scenario History + API Log */}
-        <section className="rg-card space-y-4 p-5 lg:col-span-6">
+        <section className="rg-card min-w-0 space-y-4 p-5 lg:col-span-6">
           <div>
             <h3 className="font-display text-sm font-bold text-slate-900">Scenario History</h3>
             <div className="mt-2 space-y-1.5 text-xs">
@@ -453,7 +483,7 @@ export function SimulatorLabPage({ store }: { store: RetroGuardStore }) {
                     key={log.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5"
                   >
-                    <div className="truncate">
+                    <div className="min-w-0 flex-1 truncate">
                       <span className="font-bold text-blue-700">{log.method}</span>{" "}
                       <span className="text-slate-700">{log.endpoint}</span>
                     </div>

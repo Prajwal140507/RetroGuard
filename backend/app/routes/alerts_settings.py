@@ -33,7 +33,12 @@ def list_alerts():
         query = query.filter(Alert.source == source)
 
     alerts = query.order_by(Alert.last_triggered_at.desc(), Alert.id.desc()).limit(limit).all()
-    unacknowledged_active = Alert.query.filter_by(status="active", acknowledged=False).count()
+    unack_query = Alert.query.filter_by(status="active", acknowledged=False)
+    if device_id:
+        unack_query = unack_query.filter(Alert.device_id == device_id)
+    if source in {"simulator", "hardware"}:
+        unack_query = unack_query.filter(Alert.source == source)
+    unacknowledged_active = unack_query.count()
     frequency = build_alert_frequency_summary(device_id=device_id, source=source)
 
     return (
@@ -70,7 +75,7 @@ def acknowledge_alert(alert_id: int):
 def get_settings():
     """Retrieve public configuration and demonstration thresholds for a device."""
     device_id = request.args.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])
-    _, settings = get_or_create_device_and_settings(device_id=device_id)
+    _, settings = get_or_create_device_and_settings(device_id=device_id, source=None)
     db.session.commit()
 
     data = settings.to_dict()
@@ -89,7 +94,7 @@ def update_settings():
         return jsonify({"error": "VALIDATION_ERROR", "message": "JSON object required."}), 400
 
     device_id = str(body.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])).strip()
-    device, settings = get_or_create_device_and_settings(device_id=device_id)
+    device, settings = get_or_create_device_and_settings(device_id=device_id, source=None)
 
     try:
         if "appliance_name" in body:

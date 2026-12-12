@@ -208,3 +208,100 @@ def test_require_read_auth_protects_telemetry_and_allows_authenticated_access(
     assert client.get("/api/v1/devices", headers=operator_headers).status_code == 200
     assert client.get("/api/v1/devices/retroguard-demo-001/latest", headers=operator_headers).status_code == 200
     assert client.get("/api/v1/alerts", headers=operator_headers).status_code == 200
+
+
+def test_hardware_and_demo_strict_isolation(client, device_headers, operator_headers):
+    # Both demo and hardware devices are cleanly registered and separated
+    devices = client.get("/api/v1/devices", headers=operator_headers).get_json()["devices"]
+    by_id = {d["id"]: d for d in devices}
+    assert "retroguard-demo-001" in by_id
+    assert by_id["retroguard-demo-001"]["source_type"] == "simulator"
+    assert by_id["retroguard-demo-001"]["is_demo"] is True
+    assert "retroguard-hw-001" in by_id
+    assert by_id["retroguard-hw-001"]["source_type"] == "hardware"
+    assert by_id["retroguard-hw-001"]["is_demo"] is False
+
+    # Simulator controls must reject hardware devices (403 SIMULATOR_HARDWARE_ISOLATION)
+    for method, path, payload in [
+        ("get", "/api/v1/simulator/state?device_id=retroguard-hw-001", None),
+        ("post", "/api/v1/simulator/start", {"device_id": "retroguard-hw-001"}),
+        ("post", "/api/v1/simulator/scenario", {"device_id": "retroguard-hw-001", "scenario": "overvoltage"}),
+        ("post", "/api/v1/simulator/control", {"device_id": "retroguard-hw-001", "relay_status": "OFF"}),
+    ]:
+        resp = getattr(client, method)(path, headers=operator_headers, json=payload)
+        assert resp.status_code == 403
+        assert resp.get_json()["error"] == "SIMULATOR_HARDWARE_ISOLATION"
+
+    # Cross-source telemetry injection is rejected cleanly
+    bad_hw_on_demo = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "sample_id": "cross-1",
+            "source": "hardware",
+            "timestamp": "2026-12-12T10:00:00Z",
+            "voltage": 5.0,
+            "current": 0.25,
+            "temperature": 29.0,
+            "vibration": 0.05,
+            "relay_status": "ON",
+        },
+    )
+    assert bad_hw_on_demo.status_code == 400
+
+    bad_sim_on_hw = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "cross-2",
+            "source": "simulator",
+            "timestamp": "2026-12-12T10:00:02Z",
+            "voltage": 5.0,
+            "current": 0.25,
+            "temperature": 29.0,
+            "vibration": 0.05,
+            "relay_status": "ON",
+        },
+    )
+    assert bad_sim_on_hw.status_code == 400
+
+    # Valid demo fault does not pollute hardware alerts or energy or latest reading
+    client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-demo-001",
+            "sample_id": "iso-demo-fault",
+            "source": "simulator",
+            "timestamp": "2026-12-12T10:01:00Z",
+            "voltage": 6.4,
+            "current": 0.3,
+            "temperature": 31.0,
+            "vibration": 0.08,
+            "relay_status": "ON",
+        },
+    )
+    hw_alerts = client.get("/api/v1/alerts?device_id=retroguard-hw-001&source=hardware", headers=operator_headers).get_json()
+    assert hw_alerts["count"] == 0
+    assert hw_alerts["unacknowledged_active_count"] == 0
+    hw_latest = client.get("/api/v1/devices/retroguard-hw-001/latest?source=hardware", headers=operator_headers).get_json()
+    assert hw_latest["has_data"] is False
+
+    # Lightweight live-snapshot returns simulator block only for demo devices, never hardware
+    demo_snap = client.get(
+        "/api/v1/devices/retroguard-demo-001/live-snapshot?source=simulator",
+        headers=operator_headers,
+    )
+    assert demo_snap.status_code == 200
+    assert demo_snap.get_json()["simulator"]["device_id"] == "retroguard-demo-001"
+
+    hw_snap = client.get(
+        "/api/v1/devices/retroguard-hw-001/live-snapshot?source=hardware",
+        headers=operator_headers,
+    )
+    assert hw_snap.status_code == 200
+    assert hw_snap.get_json()["simulator"] is None
+
+

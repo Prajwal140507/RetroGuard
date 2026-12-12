@@ -1,34 +1,26 @@
-import { useState } from "react";
 import { motion } from "motion/react";
-import { Power, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
+import { Loader2, Power, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { MotorIllustration } from "../animations/MotorIllustration";
 import { StatusBanner } from "../components/UiStates";
 import type { RetroGuardStore } from "../hooks/useRetroGuardData";
-import { retroApi } from "../services/api";
 import { formatRelativeAge, formatTimestamp } from "../utils/formatters";
 
 export function ControlPage({ store }: { store: RetroGuardStore }) {
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const device = store.deviceStatus?.device;
   const sim = store.simulatorState;
   const tz = store.settings?.timezone ?? "Asia/Kolkata";
+  const confirmedRelay = device?.last_relay_status ?? sim?.relay_status ?? "UNKNOWN";
   const simRelay = sim?.relay_status ?? "ON";
+  const isHardwareMode = store.operatingMode === "hardware" || device?.source_type === "hardware";
+  const cmdState = store.relayCommandState;
+  const isBusy = cmdState.status === "sending" || cmdState.status === "awaiting_simulator";
+  const displayTarget = cmdState.targetRelay ?? simRelay;
+  const isVisualOn = displayTarget === "ON";
+  const reducedMotion = store.settings?.reduced_motion ?? false;
 
   const toggleDemoRelay = async (next: "ON" | "OFF") => {
-    setFeedback(null);
-    try {
-      const ran = await store.runProtectedAction(async () => {
-        await retroApi.controlSimulator(store.deviceId, { relay_status: next });
-      });
-      if (ran) {
-        setFeedback({
-          tone: "success",
-          text: `Simulated relay command '${next}' sent to backend (/api/v1/simulator/control).`,
-        });
-      }
-    } catch (err) {
-      setFeedback({ tone: "error", text: err instanceof Error ? err.message : "Command failed." });
-    }
+    if (isBusy) return;
+    await store.setSimulatorRelay(next);
   };
 
   return (
@@ -56,11 +48,21 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
         </div>
       </div>
 
-      {feedback && (
+      {cmdState.message && (
         <StatusBanner
-          tone={feedback.tone}
-          title={feedback.tone === "success" ? "Simulator Command Applied" : "Command Error"}
-          message={feedback.text}
+          tone={cmdState.tone === "error" ? "error" : cmdState.tone === "success" ? "success" : "info"}
+          title={
+            cmdState.status === "sending"
+              ? cmdState.targetRelay === "ON"
+                ? "Starting Simulated Motor..."
+                : "Stopping Simulated Motor..."
+              : cmdState.status === "awaiting_simulator"
+                ? "Synchronizing Virtual Arduino..."
+                : cmdState.tone === "error"
+                  ? "Command Failed — Previous State Restored"
+                  : "Simulator State Confirmed"
+          }
+          message={cmdState.message}
         />
       )}
 
@@ -81,9 +83,15 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
               </p>
             </div>
             <div className="rounded-xl border border-emerald-100 bg-white/90 p-2.5">
-              <p className="text-[10px] font-semibold text-slate-400 uppercase">Last Response</p>
+              <p className="text-[10px] font-semibold text-slate-400 uppercase">Confirmed Motor Relay</p>
               <p className="mt-0.5 font-bold text-slate-900">
-                {formatRelativeAge(store.deviceStatus?.seconds_since_last_seen)}
+                {isBusy ? `${confirmedRelay} (${cmdState.targetRelay === "ON" ? "Starting..." : "Stopping..."})` : confirmedRelay}
+              </p>
+            </div>
+            <div className="col-span-2 rounded-xl border border-emerald-100 bg-white/90 p-2">
+              <p className="text-[10px] font-semibold text-slate-400 uppercase">
+                Last Response: <span className="font-bold text-slate-800">{formatRelativeAge(store.deviceStatus?.seconds_since_last_seen)}</span>
+                {cmdState.lastLatencyMs !== null ? ` • Last sync: ${cmdState.lastLatencyMs} ms` : ""}
               </p>
             </div>
           </div>
@@ -93,63 +101,98 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[10px] font-bold text-violet-800 uppercase">
-                Simulation Control Only
+                {isHardwareMode ? "Locked in Hardware Mode" : "Simulation Control Only"}
               </span>
               <h3 className="mt-1 font-display text-base font-bold text-slate-900">
                 Demo Appliance ON / OFF Switch
               </h3>
               <p className="text-xs text-slate-500">
-                Updates simulated relay state in backend SQLite for the Virtual Arduino client.
+                {isHardwareMode
+                  ? "Hardware Mode is active (retroguard-hw-001). Demo simulator switches are disabled so they never affect real hardware."
+                  : "Updates simulated relay state in backend database for the Virtual Arduino client."}
               </p>
             </div>
 
-            {/* Animated Interactive Switch */}
-            <button
-              type="button"
-              onClick={() => toggleDemoRelay(simRelay === "ON" ? "OFF" : "ON")}
-              aria-pressed={simRelay === "ON"}
-              className={`relative flex h-11 w-24 items-center rounded-full p-1 transition-colors ${
-                simRelay === "ON" ? "bg-emerald-500" : "bg-slate-300"
-              }`}
-            >
-              <motion.span
-                layout
-                transition={{ type: "spring", stiffness: 500, damping: 32 }}
-                className={`flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ${
-                  simRelay === "ON" ? "ml-auto text-emerald-600" : "mr-auto text-slate-500"
+            {/* Lightweight GPU-Composited Interactive Switch */}
+            <div className="flex flex-col items-end gap-1.5">
+              <button
+                type="button"
+                disabled={isHardwareMode || isBusy}
+                aria-busy={isBusy}
+                aria-label={
+                  isBusy
+                    ? displayTarget === "ON"
+                      ? "Starting simulated appliance"
+                      : "Stopping simulated appliance"
+                    : `Toggle simulated appliance ${isVisualOn ? "OFF" : "ON"}`
+                }
+                onClick={() => toggleDemoRelay(isVisualOn ? "OFF" : "ON")}
+                aria-pressed={isVisualOn}
+                className={`relative flex h-11 w-24 items-center rounded-full p-1 transition-colors duration-150 disabled:cursor-not-allowed ${
+                  isHardwareMode ? "opacity-50" : ""
+                } ${
+                  isBusy
+                    ? "bg-blue-500 ring-2 ring-blue-300 ring-offset-1"
+                    : isVisualOn
+                      ? "bg-emerald-500"
+                      : "bg-slate-300"
                 }`}
               >
-                <Power className="h-4 w-4" />
-              </motion.span>
-              <span className="pointer-events-none absolute inset-x-3 flex justify-between text-[10px] font-extrabold text-white">
-                <span className={simRelay === "ON" ? "opacity-100" : "opacity-0"}>ON</span>
-                <span className={simRelay === "OFF" ? "opacity-100 text-slate-700" : "opacity-0"}>OFF</span>
+                <motion.span
+                  initial={false}
+                  animate={{ x: isVisualOn ? 52 : 0 }}
+                  transition={
+                    reducedMotion ? { duration: 0.01 } : { type: "spring", stiffness: 520, damping: 34 }
+                  }
+                  className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ${
+                    isBusy ? "text-blue-600" : isVisualOn ? "text-emerald-600" : "text-slate-500"
+                  }`}
+                >
+                  {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
+                </motion.span>
+                <span className="pointer-events-none absolute inset-x-3 flex justify-between text-[10px] font-extrabold text-white">
+                  <span className={isVisualOn ? "opacity-100" : "opacity-0"}>ON</span>
+                  <span className={!isVisualOn ? "opacity-100 text-slate-700" : "opacity-0"}>OFF</span>
+                </span>
+              </button>
+              <span className="text-[11px] font-semibold text-slate-600" aria-live="polite">
+                {cmdState.status === "sending"
+                  ? displayTarget === "ON"
+                    ? "Starting..."
+                    : "Stopping..."
+                  : cmdState.status === "awaiting_simulator"
+                    ? "Confirming with simulator..."
+                    : `Confirmed: ${confirmedRelay}`}
               </span>
-            </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
+              disabled={isHardwareMode || isBusy}
               onClick={() => toggleDemoRelay("ON")}
-              className={`rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 ${
-                simRelay === "ON"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
+                confirmedRelay === "ON" && !isBusy
                   ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              Demo Power ON
+              {isBusy && displayTarget === "ON" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+              {isBusy && displayTarget === "ON" ? "Starting..." : "Demo Power ON"}
             </button>
             <button
               type="button"
+              disabled={isHardwareMode || isBusy}
               onClick={() => toggleDemoRelay("OFF")}
-              className={`rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 ${
-                simRelay === "OFF"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
+                confirmedRelay === "OFF" && !isBusy
                   ? "border-slate-400 bg-slate-100 text-slate-900"
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              Demo Power OFF
+              {isBusy && displayTarget === "OFF" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+              {isBusy && displayTarget === "OFF" ? "Stopping..." : "Demo Power OFF"}
             </button>
           </div>
 

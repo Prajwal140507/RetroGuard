@@ -288,6 +288,14 @@ export function HealthIntelligencePage({ store }: { store: RetroGuardStore }) {
           </button>
         </div>
 
+        {store.operatingMode === "hardware" && (
+          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950">
+            <strong>Hardware Mode AI Notice:</strong> The experimental Isolation Forest model was trained solely on
+            simulated DC motor data. Real-world predictive maintenance accuracy will only be evaluated after physical
+            UNO R4 WiFi baseline logs are collected and validated under Phase 9B/9C.
+          </div>
+        )}
+
         {aiNotice && (
           <div className="mt-3">
             <StatusBanner tone={aiNotice.tone} title="AI Model Status" message={aiNotice.text} />

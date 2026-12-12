@@ -358,3 +358,105 @@ def test_cloud_env_isolation_and_wake_backend(tmp_path, monkeypatch):
     finally:
         c.close()
 
+
+def test_20_consecutive_on_off_transitions_and_fast_wakeup(tmp_path):
+    """Verify 20 consecutive ON/OFF transitions wake the simulator early instead of blocking 2.0s per toggle."""
+    import time
+
+    db_file = tmp_path / "toggle20.db"
+
+    class ToggleConfig(Config):
+        TESTING = False
+        RATELIMIT_ENABLED = False
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{db_file.as_posix()}"
+        DEVICE_INGEST_KEY = "toggle-device-key"
+        ADMIN_API_KEY = "toggle-admin-key"
+
+    app = create_app(config_class=ToggleConfig, initialize_seed=True)
+    srv = make_server("127.0.0.1", 0, app, threaded=True)
+    port = srv.server_port
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+
+    sim_cfg = SimulatorConfig(
+        backend_url=base_url,
+        device_id="retroguard-demo-001",
+        device_ingest_key=ToggleConfig.DEVICE_INGEST_KEY,
+        interval_seconds=2.0,
+        command_poll_interval_seconds=0.2,
+        request_timeout_seconds=2.0,
+        max_retries=2,
+    )
+    sim_client = VirtualArduinoClient(config=sim_cfg, mode="auto")
+    sim_thread = threading.Thread(target=sim_client.run_loop, daemon=True)
+    sim_thread.start()
+
+    try:
+        login = requests.post(
+            f"{base_url}/api/v1/auth/login",
+            json={"username": ToggleConfig.OPERATOR_USERNAME, "password": ToggleConfig.OPERATOR_PASSWORD},
+            timeout=3,
+        ).json()
+        op_headers = {"Authorization": f"Bearer {login['access_token']}"}
+
+        # Ensure simulator has transmitted at least 1 baseline ON frame
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            snap = requests.get(f"{base_url}/api/v1/devices/retroguard-demo-001/live-snapshot", headers=op_headers, timeout=3).json()
+            if snap["latest"]["has_data"]:
+                break
+            time.sleep(0.05)
+
+        total_sync_times = []
+        for step in range(20):
+            target = "OFF" if step % 2 == 0 else "ON"
+            t0 = time.perf_counter()
+            ctrl = requests.post(
+                f"{base_url}/api/v1/simulator/control",
+                headers=op_headers,
+                json={"device_id": "retroguard-demo-001", "relay_status": target},
+                timeout=3,
+            )
+            assert ctrl.status_code == 200
+            assert ctrl.json()["simulator"]["relay_status"] == target
+
+            acked = False
+            ack_deadline = time.monotonic() + 2.5
+            while time.monotonic() < ack_deadline:
+                snap = requests.get(
+                    f"{base_url}/api/v1/devices/retroguard-demo-001/live-snapshot?source=simulator",
+                    headers=op_headers,
+                    timeout=3,
+                ).json()
+                reading = snap["latest"]["reading"]
+                if (
+                    snap["device"]["last_relay_status"] == target
+                    and reading is not None
+                    and reading["relay_status"] == target
+                ):
+                    if target == "OFF":
+                        assert reading["current"] == 0.0
+                        assert reading["power_w"] == 0.0
+                    else:
+                        assert reading["current"] > 0.0
+                        assert reading["power_w"] > 0.0
+                    acked = True
+                    break
+                time.sleep(0.05)
+            assert acked is True, f"Transition #{step + 1} to {target} did not synchronize within 2.5s"
+            total_sync_times.append(time.perf_counter() - t0)
+
+        avg_sync = sum(total_sync_times) / len(total_sync_times)
+        # Early wakeup must beat full 2.0s interval easily
+        assert avg_sync < 0.75
+    finally:
+        sim_client.request_stop()
+        sim_thread.join(timeout=4)
+        srv.shutdown()
+        srv_thread.join(timeout=3)
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+
+

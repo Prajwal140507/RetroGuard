@@ -73,6 +73,10 @@ export function PresentationPage({
   };
 
   const handleStart = () => {
+    if (store.operatingMode === "hardware") {
+      setNotice("Guided Presentation simulation is locked in Hardware Mode. Switch to Demo Mode to run simulated scenarios.");
+      return;
+    }
     clearTimer();
     setSequenceState("playing");
     advanceStep(sequenceState === "paused" ? stepIndex : 0);
@@ -97,6 +101,10 @@ export function PresentationPage({
   };
 
   const handleReset = async () => {
+    if (store.operatingMode === "hardware") {
+      setNotice("Guided Presentation simulation is locked in Hardware Mode. Switch to Demo Mode to run simulated scenarios.");
+      return;
+    }
     clearTimer();
     setSequenceState("idle");
     setStepIndex(0);

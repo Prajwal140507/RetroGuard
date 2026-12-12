@@ -61,8 +61,15 @@ Track every phase from workspace setup to cloud readiness and future hardware do
 - [ ] Request explicit user approval before publishing private `Prajwal140507/RetroGuard` to GitHub or deploying to Render
 
 ## Phase 8 — Cloud Deployment & Verification
-- [x] **Phase 8A (GitHub Publishing):** Pushed `main` to private `https://github.com/Prajwal140507/RetroGuard` (`74843ced72d1eb12d6078e4c3876ef322490cdc0` synced; `121` files, `0` secrets, `PUBLIC_API_STATUS=404` private confirmed; `17/17` local tests passing; awaiting user confirmation of private GitHub Actions CI UI status)
-- [ ] **Phase 8B (Render Cloud Deployment — Free Tier):** Awaiting user approval to connect Render to `Prajwal140507/RetroGuard` and deploy `render.yaml`
+- [x] **Phase 8A (GitHub Publishing):** Pushed `main` to private `https://github.com/Prajwal140507/RetroGuard`; verified both GitHub Actions CI jobs pass
+- [x] **Phase 8B (Render Cloud Deployment — Free Tier):** Deployed `retroguard-backend` (`https://retroguard-backend.onrender.com`), `retroguard-frontend` (`https://retroguard-frontend.onrender.com`), and `retroguard-db` (PostgreSQL 18) with HTTPS, CORS, and `REQUIRE_READ_AUTH=true`
+- [x] **Phase 8C (Virtual Arduino Cloud Integration):** Added `.env.cloud` isolation, `start_cloud_simulator.ps1 -ResetKey`, cold-start `wake_backend()`, key whitespace stripping (`7517bbc`), and verified live Render `/api/v1/health` (`200 OK`) and cloud `X-Device-Key` auth (`200 OK`)
 
-## Phase 9 — Future Arduino Integration Documentation
-- [ ] Complete `firmware/README.md` (UNO R4 WiFi HTTPS flow, UNO R4 Minima gateway architecture, sensor units, calibration, safety rules)
+## Phase 9 — Arduino UNO R4 WiFi Integration
+- [x] **Phase 9A (Firmware Preparation & Real Hardware Integration Planning):**
+  - Confirmed target microcontroller: **Arduino UNO R4 WiFi** (`WiFiS3`, `WiFiSSLClient`, `RTC`, `NTPClient`, `ArduinoJson`, `ArduinoHttpClient`)
+  - Created modular firmware skeleton under `firmware/retroguard_uno_r4_wifi/` with gitignored `arduino_secrets.h`, TLS Root CA verification (`Google Trust Services` compatible with ESP32-S3 `cacrt_all.pem`), UTC ISO-8601 time sync, dynamic `1 g`-removed RMS vibration helper, null missing-sensor reporting, and compile-time relay-control disable lock (`0`)
+  - Documented component compatibility and pending hardware specifications in `firmware/HARDWARE_COMPATIBILITY_CHECKLIST.md` (no PIR sensors; physical relay control disabled)
+  - Hardened backend & frontend strict isolation between **Demo Mode (`retroguard-demo-001`, `simulator`)** and **Hardware Mode (`retroguard-hw-001`, `hardware`)**, including `403 SIMULATOR_HARDWARE_ISOLATION` guard and real-data AI disclaimer
+- [ ] **Phase 9B (Confirmed Sensor Verification & Firmware Assembly):** Pending hardware teammate confirmation of INA219, MPU6050 logic-level/bus, temperature sensor part, OLED driver, relay sense spec, and low-voltage DC motor ratings
+- [ ] **Phase 9C (Supervised Bench Testing & Hardware-to-Cloud Live Demo):** Pending physical board & instructor-supervised testing

@@ -67,6 +67,8 @@ class VirtualArduinoClient:
         self._stop_requested: bool = False
         self._saw_backend_running: bool = False
         self._paused_by_backend: bool = False
+        self._has_synced_once: bool = False
+        self._pending_immediate_tx: bool = False
 
     def request_stop(self) -> None:
         self._stop_requested = True
@@ -91,6 +93,46 @@ class VirtualArduinoClient:
             logger.warning("Initial backend wake check failed (%s); telemetry retry loop will keep trying.", exc)
             return False
 
+    def _apply_backend_state(self, data: dict[str, Any] | None) -> bool:
+        """Apply backend SimulatorState payload and return True if an actionable control state changed."""
+        if not isinstance(data, dict) or not data:
+            return False
+
+        prev_signature = (
+            self.scenario,
+            self.relay_status,
+            self.simulate_offline,
+            self.overrides,
+            self._paused_by_backend,
+        )
+
+        self.scenario = data.get("scenario", self.scenario)
+        self.relay_status = data.get("relay_status", self.relay_status)
+        self.interval_seconds = float(data.get("interval_seconds", self.interval_seconds))
+        self.simulate_offline = bool(data.get("simulate_offline", False))
+        self.overrides = data.get("overrides") or None
+
+        backend_running = bool(data.get("is_running", False))
+        if backend_running:
+            self._saw_backend_running = True
+            self._paused_by_backend = False
+        elif self.mode == "managed":
+            self._paused_by_backend = True
+        elif self._saw_backend_running and not backend_running:
+            # Backend transitioned from running -> stopped via /simulator/stop
+            self._paused_by_backend = True
+
+        new_signature = (
+            self.scenario,
+            self.relay_status,
+            self.simulate_offline,
+            self.overrides,
+            self._paused_by_backend,
+        )
+        was_synced = self._has_synced_once
+        self._has_synced_once = True
+        return was_synced and (new_signature != prev_signature)
+
     def sync_state(self) -> dict[str, Any] | None:
         """Fetch simulator state from the backend without failing on transient outages."""
         if not self.sync_with_backend:
@@ -106,22 +148,8 @@ class VirtualArduinoClient:
                 logger.warning("State sync returned HTTP %s", resp.status_code)
                 return None
             data = resp.json().get("simulator", {})
-            self.scenario = data.get("scenario", self.scenario)
-            self.relay_status = data.get("relay_status", self.relay_status)
-            self.interval_seconds = float(data.get("interval_seconds", self.interval_seconds))
-            self.simulate_offline = bool(data.get("simulate_offline", False))
-            self.overrides = data.get("overrides") or None
-
-            backend_running = bool(data.get("is_running", False))
-            if backend_running:
-                self._saw_backend_running = True
-                self._paused_by_backend = False
-            elif self.mode == "managed":
-                self._paused_by_backend = True
-            elif self._saw_backend_running and not backend_running:
-                # Backend transitioned from running -> stopped via /simulator/stop
-                self._paused_by_backend = True
-
+            if self._apply_backend_state(data):
+                self._pending_immediate_tx = True
             return data
         except requests.RequestException as exc:
             logger.warning("Backend state sync unavailable (%s); continuing with local state.", exc)
@@ -200,9 +228,10 @@ class VirtualArduinoClient:
 
         return "unreachable", None, None
 
-    def run_once(self) -> dict[str, Any]:
+    def run_once(self, *, skip_sync: bool = False) -> dict[str, Any]:
         """Execute one sync -> generate -> transmit cycle and return structured result."""
-        self.sync_state()
+        if not skip_sync:
+            self.sync_state()
 
         if self._paused_by_backend:
             logger.info("Simulator paused by backend control (mode=%s, scenario=%s).", self.mode, self.scenario)
@@ -223,6 +252,9 @@ class VirtualArduinoClient:
 
         outcome, status_code, body = self.send_payload_with_retry(frame.payload)
         if outcome in {"accepted", "rejected_invalid"}:
+            if isinstance(body, dict) and body.get("simulator"):
+                if self._apply_backend_state(body.get("simulator")):
+                    self._pending_immediate_tx = True
             p = frame.payload
             logger.info(
                 "[%s] sample=%s V=%s A=%s T=%s°C Vib=%sg Relay=%s -> HTTP %s",
@@ -243,6 +275,30 @@ class VirtualArduinoClient:
             "response": body,
         }
 
+    def _wait_with_command_sync(self, total_wait_seconds: float) -> bool:
+        """Sleep up to total_wait_seconds, checking backend commands early and waking on changes.
+
+        Returns True if state was just synchronized at the end of the wait.
+        """
+        if not self.sync_with_backend:
+            time.sleep(max(0.2, total_wait_seconds))
+            return False
+
+        poll_step = max(0.2, float(self.config.command_poll_interval_seconds))
+        deadline = time.monotonic() + max(0.2, total_wait_seconds)
+        did_sync = False
+        while not self._stop_requested:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return did_sync
+            time.sleep(min(poll_step, remaining))
+            if self._stop_requested:
+                return did_sync
+            did_sync = self.sync_state() is not None
+            if self._pending_immediate_tx:
+                return True
+        return did_sync
+
     def run_loop(self, max_iterations: int | None = None) -> SimulatorStats:
         """Continuously transmit telemetry until stopped or max_iterations reached."""
         logger.info(
@@ -253,12 +309,16 @@ class VirtualArduinoClient:
         )
         self.wake_backend()
         iteration = 0
+        synced_during_wait = False
         try:
             while not self._stop_requested:
                 if max_iterations is not None and iteration >= max_iterations:
                     break
                 iteration += 1
-                result = self.run_once()
+                use_cached_sync = self._pending_immediate_tx or synced_during_wait
+                self._pending_immediate_tx = False
+                synced_during_wait = False
+                result = self.run_once(skip_sync=use_cached_sync)
 
                 if self._stop_requested or (max_iterations is not None and iteration >= max_iterations):
                     break
@@ -270,8 +330,16 @@ class VirtualArduinoClient:
                     )
                     logger.warning("Backend unreachable; waiting %.1f s before reconnect attempt.", backoff)
                     time.sleep(backoff)
+                elif self._pending_immediate_tx:
+                    # Command changed while telemetry POST was in flight -> emit updated frame immediately
+                    synced_during_wait = True
+                    continue
+                elif result.get("status") == "paused":
+                    synced_during_wait = self._wait_with_command_sync(
+                        min(self.interval_seconds, self.config.command_poll_interval_seconds)
+                    )
                 else:
-                    time.sleep(max(0.2, self.interval_seconds))
+                    synced_during_wait = self._wait_with_command_sync(self.interval_seconds)
         finally:
             self.close()
             logger.info(

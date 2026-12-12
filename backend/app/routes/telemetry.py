@@ -3,6 +3,7 @@
 import csv
 from datetime import datetime, timedelta, timezone
 import io
+import json
 from flask import Blueprint, Response, current_app, jsonify, request
 from sqlalchemy import func
 
@@ -21,6 +22,7 @@ from app.models import (
     Device,
     DeviceStatusHistory,
     SensorReading,
+    SimulatorState,
     ensure_utc,
 )
 from app.services.alert_service import check_and_record_device_offline
@@ -237,6 +239,84 @@ def get_device_latest(device_id: str):
                 "is_stale": is_stale,
                 "age_seconds": round(age_seconds, 2),
                 "reading": latest.to_dict(),
+            }
+        ),
+        200,
+    )
+
+
+@telemetry_bp.get("/devices/<device_id>/live-snapshot")
+@require_read_auth
+@limiter.limit("360 per minute")
+def get_device_live_snapshot(device_id: str):
+    """Lightweight single-roundtrip endpoint for live readings, connectivity, simulator state, and alert count."""
+    device, settings = _get_device_or_404(device_id)
+    if device is None:
+        return jsonify({"error": "NOT_FOUND", "message": f"Device '{device_id}' not found."}), 404
+
+    source_filter = _normalize_source_filter(request.args.get("source"))
+    is_online = check_and_record_device_offline(device, settings)
+    now_utc = datetime.now(timezone.utc)
+    last_seen = ensure_utc(device.last_seen_at)
+    age_since_seen = round((now_utc - last_seen).total_seconds(), 2) if last_seen else None
+
+    query = SensorReading.query.filter_by(device_id=device_id)
+    if source_filter:
+        query = query.filter_by(source=source_filter)
+    latest = query.order_by(SensorReading.recorded_at.desc(), SensorReading.id.desc()).first()
+
+    if latest is None:
+        latest_block = {
+            "device": device.to_dict(is_online=False),
+            "has_data": False,
+            "is_live": False,
+            "is_stale": True,
+            "reading": None,
+        }
+    else:
+        reading_age = (now_utc - ensure_utc(latest.recorded_at)).total_seconds()
+        is_stale = reading_age > settings.offline_timeout_seconds
+        latest_block = {
+            "device": device.to_dict(is_online=is_online),
+            "has_data": True,
+            "is_live": is_online and not is_stale,
+            "is_stale": is_stale,
+            "age_seconds": round(reading_age, 2),
+            "reading": latest.to_dict(),
+        }
+
+    sim_block = None
+    if device.source_type == "simulator" and device.is_demo and source_filter != "hardware":
+        sim = SimulatorState.query.filter_by(device_id=device_id).first()
+        if sim is not None:
+            sim_block = {
+                "device_id": sim.device_id,
+                "is_running": sim.is_running,
+                "scenario": sim.scenario,
+                "relay_status": sim.relay_status,
+                "interval_seconds": sim.interval_seconds,
+                "simulate_offline": sim.simulate_offline,
+                "overrides": json.loads(sim.overrides_json) if sim.overrides_json else {},
+                "target_mode": "simulator",
+                "updated_at": ensure_utc(sim.updated_at).isoformat(),
+            }
+
+    unack_q = Alert.query.filter_by(device_id=device_id, status="active", acknowledged=False)
+    if source_filter:
+        unack_q = unack_q.filter(Alert.source == source_filter)
+
+    return (
+        jsonify(
+            {
+                "device": device.to_dict(is_online=is_online),
+                "is_online": is_online,
+                "seconds_since_last_seen": age_since_seen,
+                "offline_timeout_seconds": settings.offline_timeout_seconds,
+                "physical_relay_control_enabled": current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"],
+                "latest": latest_block,
+                "simulator": sim_block,
+                "unacknowledged_active_count": unack_q.count(),
+                "server_time_utc": now_utc.isoformat(),
             }
         ),
         200,

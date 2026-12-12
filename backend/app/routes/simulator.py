@@ -3,8 +3,8 @@
 import json
 from flask import Blueprint, current_app, jsonify, request
 
-from app.extensions import db
-from app.models import SimulatorCommandHistory, SimulatorState, ensure_utc
+from app.extensions import db, limiter
+from app.models import Device, SimulatorCommandHistory, SimulatorState, ensure_utc
 from app.services.auth_service import require_device_or_operator_read, require_operator_auth, require_read_auth
 from app.services.telemetry_service import get_or_create_device_and_settings
 
@@ -25,6 +25,27 @@ SUPPORTED_SCENARIOS = {
     "gradual_deterioration",
     "appliance_off",
 }
+
+
+def _is_hardware_device(device_id: str) -> bool:
+    lowered = device_id.strip().lower()
+    if lowered.startswith("retroguard-hw") or "-hw-" in lowered or lowered.endswith("-hw") or "hardware" in lowered:
+        return True
+    dev = db.session.get(Device, device_id)
+    return dev is not None and (dev.source_type != "simulator" or not dev.is_demo)
+
+
+def _hardware_isolation_response(device_id: str):
+    return (
+        jsonify(
+            {
+                "error": "SIMULATOR_HARDWARE_ISOLATION",
+                "device_id": device_id,
+                "message": "Simulator endpoints are restricted to demo devices and cannot inspect or modify hardware devices.",
+            }
+        ),
+        403,
+    )
 
 
 def _get_or_create_sim_state(device_id: str) -> SimulatorState:
@@ -73,11 +94,16 @@ def _record_command(device_id: str, command_type: str, payload: dict, note: str)
 
 @simulator_bp.get("/state")
 @require_device_or_operator_read
+@limiter.limit("360 per minute")
 def get_simulator_state():
-    """Return persisted simulator state and supported scenarios."""
+    """Return persisted simulator state and supported scenarios without unnecessary DB writes."""
     device_id = request.args.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])
-    state = _get_or_create_sim_state(device_id)
-    db.session.commit()
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
+    state = SimulatorState.query.filter_by(device_id=device_id).first()
+    if state is None:
+        state = _get_or_create_sim_state(device_id)
+        db.session.commit()
     return (
         jsonify(
             {
@@ -94,6 +120,8 @@ def get_simulator_state():
 def get_simulator_commands():
     """Return simulator command audit trail for Screen 7 & Screen 9."""
     device_id = request.args.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
     limit = min(max(int(request.args.get("limit", 50)), 1), 200)
     cmds = (
         SimulatorCommandHistory.query.filter_by(device_id=device_id)
@@ -110,6 +138,8 @@ def start_simulator():
     """Mark simulator execution active and optionally update interval/scenario."""
     body = request.get_json(silent=True) or {}
     device_id = str(body.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])).strip()
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
     state = _get_or_create_sim_state(device_id)
 
     if "interval_seconds" in body:
@@ -131,6 +161,8 @@ def stop_simulator():
     """Stop Virtual Arduino simulation loop."""
     body = request.get_json(silent=True) or {}
     device_id = str(body.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])).strip()
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
     state = _get_or_create_sim_state(device_id)
     state.is_running = False
     cmd = _record_command(device_id, "stop", {}, "Virtual Arduino simulation stopped.")
@@ -144,6 +176,8 @@ def set_simulator_scenario():
     """Switch the active simulation scenario."""
     body = request.get_json(silent=True) or {}
     device_id = str(body.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])).strip()
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
     scenario = str(body.get("scenario", "")).strip().lower()
     if scenario not in SUPPORTED_SCENARIOS:
         return (
@@ -204,6 +238,8 @@ def control_simulator():
         )
 
     device_id = str(body.get("device_id", current_app.config["DEFAULT_DEVICE_ID"])).strip()
+    if _is_hardware_device(device_id):
+        return _hardware_isolation_response(device_id)
     state = _get_or_create_sim_state(device_id)
 
     if "relay_status" in body:

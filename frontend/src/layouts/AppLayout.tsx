@@ -69,7 +69,7 @@ export function AppLayout({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const deviceOnline = store.deviceStatus?.is_online ?? false;
-  const isDemo = store.latest?.device?.is_demo ?? store.settings?.demo_mode ?? true;
+  const isDemo = store.operatingMode === "simulator";
   const isStale = store.latest?.is_stale ?? true;
   const tz = store.settings?.timezone ?? "Asia/Kolkata";
 
@@ -172,6 +172,33 @@ export function AppLayout({
         </nav>
 
         <div className="mt-3 space-y-2">
+          {!sidebarCollapsed && (
+            <div
+              role="group"
+              aria-label="Data Source Mode"
+              className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1"
+            >
+              <button
+                type="button"
+                onClick={() => store.switchOperatingMode("simulator")}
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                  isDemo ? "bg-white text-violet-700 shadow-2xs ring-1 ring-violet-200" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Demo Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => store.switchOperatingMode("hardware")}
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                  !isDemo ? "bg-white text-emerald-700 shadow-2xs ring-1 ring-emerald-200" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Hardware
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onEnterPresentation}
@@ -420,7 +447,39 @@ export function AppLayout({
                   );
                 })}
               </div>
-              <div className="mt-4 flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                <span className="font-semibold text-slate-700">
+                  Source: {isDemo ? "Demo (Virtual Arduino)" : "Hardware (UNO R4 WiFi)"}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.switchOperatingMode("simulator");
+                      setMoreOpen(false);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold ${
+                      isDemo ? "bg-violet-600 text-white" : "bg-white text-slate-700 ring-1 ring-slate-200"
+                    }`}
+                  >
+                    Demo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.switchOperatingMode("hardware");
+                      setMoreOpen(false);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold ${
+                      !isDemo ? "bg-emerald-600 text-white" : "bg-white text-slate-700 ring-1 ring-slate-200"
+                    }`}
+                  >
+                    Hardware
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
                 <span className="font-semibold text-slate-700">
                   {store.operatorAuthenticated ? `Signed in: ${store.operatorUsername}` : "Operator Controls Locked"}
                 </span>

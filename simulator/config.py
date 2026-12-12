@@ -44,6 +44,7 @@ class SimulatorConfig:
     device_id: str = os.getenv("SIMULATOR_DEVICE_ID", os.getenv("DEFAULT_DEVICE_ID", "retroguard-demo-001"))
     device_ingest_key: str = os.getenv("DEVICE_INGEST_KEY", "retroguard-demo-device-key-change-me")
     interval_seconds: float = float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "2.0"))
+    command_poll_interval_seconds: float = float(os.getenv("SIMULATOR_COMMAND_POLL_SECONDS", "0.5"))
     request_timeout_seconds: float = 0.0
     max_retries: int = 0
     max_reconnect_backoff_seconds: float = float(os.getenv("SIMULATOR_MAX_BACKOFF_SECONDS", "15.0"))
@@ -65,6 +66,7 @@ class SimulatorConfig:
             device_id=os.getenv("SIMULATOR_DEVICE_ID", os.getenv("DEFAULT_DEVICE_ID", "retroguard-demo-001")).strip(),
             device_ingest_key=os.getenv("DEVICE_INGEST_KEY", "retroguard-demo-device-key-change-me").strip(),
             interval_seconds=float(os.getenv("SIMULATOR_INTERVAL_SECONDS", "2.0")),
+            command_poll_interval_seconds=float(os.getenv("SIMULATOR_COMMAND_POLL_SECONDS", "0.5")),
             request_timeout_seconds=_default_timeout(backend_url),
             max_retries=_default_retries(backend_url),
             max_reconnect_backoff_seconds=float(os.getenv("SIMULATOR_MAX_BACKOFF_SECONDS", "15.0")),

@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  DEFAULT_DEMO_DEVICE_ID,
+  DEFAULT_HARDWARE_DEVICE_ID,
   getConfiguredDeviceId,
+  getConfiguredSourceMode,
   getStoredOperatorSession,
+  inferOperatingMode,
   retroApi,
   setApiLogObserver,
   setConfiguredDeviceId,
+  setConfiguredSourceMode,
   setStoredOperatorSession,
 } from "../services/api";
 import type {
@@ -20,6 +25,8 @@ import type {
   HealthAnalysis,
   HistoryResponse,
   LatestTelemetryResponse,
+  LiveSnapshotResponse,
+  RelayCommandState,
   SimulatorCommand,
   SimulatorState,
   TimeRange,
@@ -30,6 +37,8 @@ const CACHE_STORAGE_KEY = "retroguard_cached_snapshot_v1";
 export interface RetroGuardStore {
   deviceId: string;
   setDeviceId: (id: string) => void;
+  operatingMode: "simulator" | "hardware";
+  switchOperatingMode: (mode: "simulator" | "hardware", targetDeviceId?: string) => void;
   sourceFilter: "all" | "simulator" | "hardware";
   setSourceFilter: (src: "all" | "simulator" | "hardware") => void;
   historyRange: TimeRange;
@@ -71,12 +80,20 @@ export interface RetroGuardStore {
   logoutOperator: () => void;
   runProtectedAction: (fn: () => Promise<void>) => Promise<boolean>;
 
+  relayCommandState: RelayCommandState;
+  setSimulatorRelay: (target: "ON" | "OFF") => Promise<boolean>;
+
   refreshNow: () => Promise<void>;
 }
 
 export function useRetroGuardData(): RetroGuardStore {
   const [deviceId, setDeviceIdState] = useState<string>(() => getConfiguredDeviceId());
-  const [sourceFilter, setSourceFilter] = useState<"all" | "simulator" | "hardware">("all");
+  const [operatingMode, setOperatingMode] = useState<"simulator" | "hardware">(() =>
+    getConfiguredSourceMode(getConfiguredDeviceId())
+  );
+  const [sourceFilter, setSourceFilter] = useState<"all" | "simulator" | "hardware">(() =>
+    getConfiguredSourceMode(getConfiguredDeviceId())
+  );
   const [historyRange, setHistoryRange] = useState<TimeRange>("recent");
 
   const [browserOnline, setBrowserOnline] = useState<boolean>(
@@ -112,12 +129,27 @@ export function useRetroGuardData(): RetroGuardStore {
 
   const initialSession = getStoredOperatorSession();
   const [operatorAuthenticated, setOperatorAuthenticated] = useState<boolean>(Boolean(initialSession.token));
+  const authRef = useRef<boolean>(Boolean(initialSession.token));
   const [operatorUsername, setOperatorUsername] = useState<string | null>(initialSession.username);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const pendingActionRef = useRef<(() => Promise<void>) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const liveAbortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
+  const liveInFlightRef = useRef(false);
+  const relayInFlightRef = useRef(false);
+  const lastSampleIdRef = useRef<string | null>(null);
+  const lastAnalyticsFetchMsRef = useRef<number>(0);
+
+  const [relayCommandState, setRelayCommandState] = useState<RelayCommandState>({
+    status: "idle",
+    targetRelay: null,
+    confirmedRelay: "UNKNOWN",
+    tone: null,
+    message: null,
+    lastLatencyMs: null,
+  });
 
   useEffect(() => {
     setApiLogObserver((entry) => {
@@ -145,9 +177,70 @@ export function useRetroGuardData(): RetroGuardStore {
   }, []);
 
   const setDeviceId = useCallback((nextId: string) => {
-    setConfiguredDeviceId(nextId);
-    setDeviceIdState(nextId);
+    const cleaned = nextId.trim();
+    if (!cleaned) return;
+    const inferred = inferOperatingMode(cleaned);
+    setConfiguredDeviceId(cleaned);
+    setConfiguredSourceMode(inferred);
+    setDeviceIdState(cleaned);
+    setOperatingMode(inferred);
+    setSourceFilter(inferred);
+    setLatest(null);
+    setDeviceStatus(null);
+    setHistory(null);
+    setHealthAnalysis(null);
+    setAiInsights(null);
+    setEnergy(null);
+    setAlerts([]);
+    setUnackActiveAlerts(0);
+    setSimulatorState(null);
+    setSimulatorCommands([]);
+    lastSampleIdRef.current = null;
+    lastAnalyticsFetchMsRef.current = 0;
+    setRelayCommandState({
+      status: "idle",
+      targetRelay: null,
+      confirmedRelay: "UNKNOWN",
+      tone: null,
+      message: null,
+      lastLatencyMs: null,
+    });
+    seenActiveAlertIdsRef.current.clear();
   }, []);
+
+  const switchOperatingMode = useCallback(
+    (mode: "simulator" | "hardware", targetDeviceId?: string) => {
+      const nextDeviceId =
+        targetDeviceId?.trim() || (mode === "hardware" ? DEFAULT_HARDWARE_DEVICE_ID : DEFAULT_DEMO_DEVICE_ID);
+      setConfiguredDeviceId(nextDeviceId);
+      setConfiguredSourceMode(mode);
+      setDeviceIdState(nextDeviceId);
+      setOperatingMode(mode);
+      setSourceFilter(mode);
+      setLatest(null);
+      setDeviceStatus(null);
+      setHistory(null);
+      setHealthAnalysis(null);
+      setAiInsights(null);
+      setEnergy(null);
+      setAlerts([]);
+      setUnackActiveAlerts(0);
+      setSimulatorState(null);
+      setSimulatorCommands([]);
+      lastSampleIdRef.current = null;
+      lastAnalyticsFetchMsRef.current = 0;
+      setRelayCommandState({
+        status: "idle",
+        targetRelay: null,
+        confirmedRelay: "UNKNOWN",
+        tone: null,
+        message: null,
+        lastLatencyMs: null,
+      });
+      seenActiveAlertIdsRef.current.clear();
+    },
+    []
+  );
 
   const requestBrowserNotifications = useCallback(async (): Promise<string> => {
     if (typeof Notification === "undefined") return "unsupported";
@@ -156,7 +249,33 @@ export function useRetroGuardData(): RetroGuardStore {
     return perm;
   }, []);
 
-  const refreshNow = useCallback(async () => {
+  const applyLiveSnapshot = useCallback((snap: LiveSnapshotResponse) => {
+    setBackendConnected(true);
+    setIsCachedFallback(false);
+    setLastError(null);
+    setLastSyncedAt(new Date().toISOString());
+
+    setLatest(snap.latest);
+    setDeviceStatus((prev) => ({
+      device: snap.device,
+      is_online: snap.is_online,
+      seconds_since_last_seen: snap.seconds_since_last_seen,
+      offline_timeout_seconds: snap.offline_timeout_seconds,
+      physical_relay_control_enabled: snap.physical_relay_control_enabled,
+      status_history: prev?.status_history ?? [],
+    }));
+    if (snap.simulator !== undefined) {
+      setSimulatorState(snap.simulator);
+    }
+    setUnackActiveAlerts(snap.unacknowledged_active_count);
+    const confirmed = snap.device.last_relay_status ?? "UNKNOWN";
+    setRelayCommandState((prev) =>
+      prev.status === "idle" ? { ...prev, confirmedRelay: confirmed } : prev
+    );
+    return snap.latest?.reading?.sample_id ?? null;
+  }, []);
+
+  const refreshAnalytics = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     abortRef.current?.abort();
@@ -164,11 +283,12 @@ export function useRetroGuardData(): RetroGuardStore {
     abortRef.current = controller;
     const { signal } = controller;
 
-    setIsSyncing(true);
     try {
+      const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
+      const isSimMode = operatingMode === "simulator";
+
       const [
         healthRes,
-        latestRes,
         statusRes,
         historyRes,
         healthAnalysisRes,
@@ -180,27 +300,25 @@ export function useRetroGuardData(): RetroGuardStore {
         simCmdsRes,
       ] = await Promise.all([
         retroApi.getHealth(signal),
-        retroApi.getLatest(deviceId, sourceFilter, signal),
         retroApi.getDeviceStatus(deviceId, signal),
-        retroApi.getHistory(deviceId, { range: historyRange, source: sourceFilter, limit: 160 }, signal),
-        retroApi.getDeviceHealth(deviceId, sourceFilter, 20, signal),
-        retroApi.getAiInsights(deviceId, sourceFilter, 40, signal),
-        retroApi.getDeviceEnergy(deviceId, sourceFilter, undefined, undefined, signal),
-        retroApi.getAlerts(deviceId, "all", signal),
+        retroApi.getHistory(deviceId, { range: historyRange, source: effectiveSource, limit: 160 }, signal),
+        retroApi.getDeviceHealth(deviceId, effectiveSource, 20, signal),
+        retroApi.getAiInsights(deviceId, effectiveSource, 40, signal),
+        retroApi.getDeviceEnergy(deviceId, effectiveSource, undefined, undefined, signal),
+        retroApi.getAlerts(deviceId, "all", effectiveSource, signal),
         retroApi.getSettings(deviceId, signal),
-        retroApi.getSimulatorState(deviceId, signal),
-        retroApi.getSimulatorCommands(deviceId, signal),
+        isSimMode
+          ? retroApi.getSimulatorState(deviceId, signal)
+          : Promise.resolve({ simulator: null as SimulatorState | null, supported_scenarios: [] as string[] }),
+        isSimMode
+          ? retroApi.getSimulatorCommands(deviceId, signal)
+          : Promise.resolve({ commands: [] as SimulatorCommand[], count: 0 }),
       ]);
 
       if (signal.aborted) return;
 
-      setBackendConnected(true);
-      setIsCachedFallback(false);
-      setLastError(null);
-      setLastSyncedAt(new Date().toISOString());
-
+      lastAnalyticsFetchMsRef.current = Date.now();
       setBackendHealth(healthRes);
-      setLatest(latestRes);
       setDeviceStatus(statusRes);
       setHistory(historyRes);
       setHealthAnalysis(healthAnalysisRes);
@@ -210,9 +328,15 @@ export function useRetroGuardData(): RetroGuardStore {
       setAlertFrequency(alertsRes.frequency ?? null);
       setUnackActiveAlerts(alertsRes.unacknowledged_active_count);
       setSettings(settingsRes);
-      setSimulatorState(simStateRes.simulator);
-      setSupportedScenarios(simStateRes.supported_scenarios);
-      setSimulatorCommands(simCmdsRes.commands);
+      if (isSimMode) {
+        setSimulatorState(simStateRes.simulator);
+        setSupportedScenarios(simStateRes.supported_scenarios);
+        setSimulatorCommands(simCmdsRes.commands);
+      } else {
+        setSimulatorState(null);
+        setSupportedScenarios([]);
+        setSimulatorCommands([]);
+      }
 
       if (
         typeof Notification !== "undefined" &&
@@ -233,10 +357,9 @@ export function useRetroGuardData(): RetroGuardStore {
 
       try {
         localStorage.setItem(
-          CACHE_STORAGE_KEY,
+          `${CACHE_STORAGE_KEY}_${deviceId}_${effectiveSource}`,
           JSON.stringify({
             cachedAt: new Date().toISOString(),
-            latest: latestRes,
             deviceStatus: statusRes,
             history: historyRes,
             healthAnalysis: healthAnalysisRes,
@@ -262,47 +385,113 @@ export function useRetroGuardData(): RetroGuardStore {
         setAuthModalOpen(true);
         return;
       }
-      setBackendConnected(false);
-      setLastError(err instanceof Error ? err.message : "Backend API unreachable");
-      try {
-        const raw = localStorage.getItem(CACHE_STORAGE_KEY);
-        if (raw) {
-          const cached = JSON.parse(raw);
-          setIsCachedFallback(true);
-          if (!latest && cached.latest) setLatest(cached.latest);
-          if (!deviceStatus && cached.deviceStatus) setDeviceStatus(cached.deviceStatus);
-          if (!history && cached.history) setHistory(cached.history);
-          if (!healthAnalysis && cached.healthAnalysis) setHealthAnalysis(cached.healthAnalysis);
-          if (!aiInsights && cached.aiInsights) setAiInsights(cached.aiInsights);
-          if (!energy && cached.energy) setEnergy(cached.energy);
-          if (alerts.length === 0 && cached.alerts) setAlerts(cached.alerts);
-          if (!settings && cached.settings) setSettings(cached.settings);
-        }
-      } catch {
-        // Ignore corrupt cache
-      }
     } finally {
       inFlightRef.current = false;
-      setIsInitialLoading(false);
-      setIsSyncing(false);
     }
-  }, [deviceId, sourceFilter, historyRange]);
+  }, [deviceId, operatingMode, sourceFilter, historyRange]);
+
+  const syncLiveSnapshot = useCallback(
+    async (forceAnalytics = false) => {
+      if (liveInFlightRef.current) return;
+      liveInFlightRef.current = true;
+      liveAbortRef.current?.abort();
+      const controller = new AbortController();
+      liveAbortRef.current = controller;
+      const { signal } = controller;
+
+      setIsSyncing(true);
+      try {
+        const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
+        const snap = await retroApi.getLiveSnapshot(deviceId, effectiveSource, signal);
+        if (signal.aborted) return;
+
+        const nextSampleId = applyLiveSnapshot(snap);
+        const sampleAdvanced = Boolean(nextSampleId && nextSampleId !== lastSampleIdRef.current);
+        if (nextSampleId) {
+          lastSampleIdRef.current = nextSampleId;
+        }
+
+        const analyticsAgeMs = Date.now() - lastAnalyticsFetchMsRef.current;
+        if (forceAnalytics || sampleAdvanced || analyticsAgeMs >= 10000) {
+          void refreshAnalytics();
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          setBackendConnected(true);
+          setStoredOperatorSession(null, null);
+          setOperatorAuthenticated(false);
+          setOperatorUsername(null);
+          setLastError("Operator sign-in required to view telemetry on this server.");
+          setAuthModalOpen(true);
+          return;
+        }
+        setBackendConnected(false);
+        setLastError(err instanceof Error ? err.message : "Backend API unreachable");
+        try {
+          const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
+          const raw = localStorage.getItem(`${CACHE_STORAGE_KEY}_${deviceId}_${effectiveSource}`);
+          if (raw) {
+            const cached = JSON.parse(raw);
+            setIsCachedFallback(true);
+            if (!latest && cached.latest) setLatest(cached.latest);
+            if (!deviceStatus && cached.deviceStatus) setDeviceStatus(cached.deviceStatus);
+            if (!history && cached.history) setHistory(cached.history);
+            if (!healthAnalysis && cached.healthAnalysis) setHealthAnalysis(cached.healthAnalysis);
+            if (!aiInsights && cached.aiInsights) setAiInsights(cached.aiInsights);
+            if (!energy && cached.energy) setEnergy(cached.energy);
+            if (alerts.length === 0 && cached.alerts) setAlerts(cached.alerts);
+            if (!settings && cached.settings) setSettings(cached.settings);
+          }
+        } catch {
+          // Ignore corrupt cache
+        }
+      } finally {
+        liveInFlightRef.current = false;
+        setIsInitialLoading(false);
+        setIsSyncing(false);
+      }
+    },
+    [deviceId, operatingMode, sourceFilter, applyLiveSnapshot, refreshAnalytics]
+  );
+
+  const refreshNow = useCallback(async () => {
+    await Promise.all([syncLiveSnapshot(false), refreshAnalytics()]);
+  }, [syncLiveSnapshot, refreshAnalytics]);
 
   useEffect(() => {
-    refreshNow();
-    const intervalMs = settings?.data_refresh_interval_ms ?? 2000;
-    const timer = window.setInterval(refreshNow, Math.max(1000, intervalMs));
+    void syncLiveSnapshot(true);
+    const intervalMs = Math.max(1500, settings?.data_refresh_interval_ms ?? 2500);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void syncLiveSnapshot(false);
+    }, intervalMs);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void syncLiveSnapshot(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      liveAbortRef.current?.abort();
       abortRef.current?.abort();
     };
-  }, [refreshNow, settings?.data_refresh_interval_ms]);
+  }, [syncLiveSnapshot, settings?.data_refresh_interval_ms]);
 
   useEffect(() => {
     retroApi
       .checkSession()
       .then((res) => {
         if (res.authenticated) {
+          authRef.current = true;
           setOperatorAuthenticated(true);
           setOperatorUsername(res.operator);
           setSessionExpiredNotice(false);
@@ -310,6 +499,7 @@ export function useRetroGuardData(): RetroGuardStore {
           if (getStoredOperatorSession().token) {
             setSessionExpiredNotice(true);
           }
+          authRef.current = false;
           setStoredOperatorSession(null, null);
           setOperatorAuthenticated(false);
           setOperatorUsername(null);
@@ -321,6 +511,7 @@ export function useRetroGuardData(): RetroGuardStore {
   const loginOperator = useCallback(
     async (username: string, password: string) => {
       const res = await retroApi.loginOperator(username, password);
+      authRef.current = true;
       setStoredOperatorSession(res.access_token, res.user.username);
       setOperatorAuthenticated(true);
       setOperatorUsername(res.user.username);
@@ -337,6 +528,7 @@ export function useRetroGuardData(): RetroGuardStore {
   );
 
   const logoutOperator = useCallback(() => {
+    authRef.current = false;
     setStoredOperatorSession(null, null);
     setOperatorAuthenticated(false);
     setOperatorUsername(null);
@@ -345,7 +537,7 @@ export function useRetroGuardData(): RetroGuardStore {
 
   const runProtectedAction = useCallback(
     async (fn: () => Promise<void>): Promise<boolean> => {
-      if (!operatorAuthenticated) {
+      if (!authRef.current) {
         pendingActionRef.current = fn;
         setAuthModalOpen(true);
         return false;
@@ -356,6 +548,7 @@ export function useRetroGuardData(): RetroGuardStore {
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          authRef.current = false;
           setStoredOperatorSession(null, null);
           setOperatorAuthenticated(false);
           setOperatorUsername(null);
@@ -367,12 +560,166 @@ export function useRetroGuardData(): RetroGuardStore {
         throw err;
       }
     },
-    [operatorAuthenticated, refreshNow]
+    [refreshNow]
+  );
+
+  const setSimulatorRelay = useCallback(
+    async (target: "ON" | "OFF"): Promise<boolean> => {
+      if (operatingMode === "hardware") {
+        setRelayCommandState((prev) => ({
+          ...prev,
+          status: "error",
+          targetRelay: null,
+          tone: "error",
+          message: "Simulator ON/OFF controls are locked in Hardware Mode and cannot switch physical relays.",
+        }));
+        return false;
+      }
+
+      if (relayInFlightRef.current) {
+        return false;
+      }
+
+      if (!authRef.current) {
+        pendingActionRef.current = async () => {
+          await setSimulatorRelay(target);
+        };
+        setAuthModalOpen(true);
+        return false;
+      }
+
+      const prevConfirmed =
+        latest?.reading?.relay_status ?? deviceStatus?.device?.last_relay_status ?? simulatorState?.relay_status ?? "UNKNOWN";
+      const startedAt = performance.now();
+      relayInFlightRef.current = true;
+
+      // Immediate (<16ms) visual feedback without falsely showing confirmed motor state
+      setRelayCommandState({
+        status: "sending",
+        targetRelay: target,
+        confirmedRelay: prevConfirmed,
+        tone: "info",
+        message: target === "ON" ? "Starting..." : "Stopping...",
+        lastLatencyMs: null,
+      });
+
+      try {
+        const res = await retroApi.controlSimulator(deviceId, { relay_status: target });
+        if (res.simulator) {
+          setSimulatorState(res.simulator);
+        }
+        const cmd = res.command;
+        if (cmd) {
+          setSimulatorCommands((prev) => [cmd, ...prev.filter((c) => c.id !== cmd.id)].slice(0, 40));
+        }
+
+        const backendLatencyMs = Math.round(performance.now() - startedAt);
+        setRelayCommandState({
+          status: "awaiting_simulator",
+          targetRelay: target,
+          confirmedRelay: prevConfirmed,
+          tone: "info",
+          message: `Backend accepted (${backendLatencyMs} ms). Awaiting Virtual Arduino confirmation...`,
+          lastLatencyMs: backendLatencyMs,
+        });
+
+        // Fast targeted live-snapshot acknowledgement loop (avoids 11-endpoint storm)
+        const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
+        let lastSnap: LiveSnapshotResponse | null = null;
+        for (let attempt = 0; attempt < 12; attempt++) {
+          await new Promise((r) => window.setTimeout(r, attempt === 0 ? 250 : 350));
+          try {
+            const snap = await retroApi.getLiveSnapshot(deviceId, effectiveSource);
+            lastSnap = snap;
+            const nextSampleId = applyLiveSnapshot(snap);
+            if (nextSampleId) {
+              lastSampleIdRef.current = nextSampleId;
+            }
+            const reportedMatch =
+              snap.device?.last_relay_status === target &&
+              snap.latest?.reading?.relay_status === target &&
+              !snap.latest?.is_stale;
+            if (reportedMatch) {
+              const totalMs = Math.round(performance.now() - startedAt);
+              setRelayCommandState({
+                status: "idle",
+                targetRelay: null,
+                confirmedRelay: target,
+                tone: "success",
+                message: `Simulated motor ${target} confirmed by Virtual Arduino in ${totalMs} ms.`,
+                lastLatencyMs: totalMs,
+              });
+              void refreshAnalytics();
+              return true;
+            }
+          } catch {
+            // Continue bounded confirmation attempts on transient snapshot hiccup
+          }
+        }
+
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        const reportedNow = lastSnap?.device?.last_relay_status ?? prevConfirmed;
+        setRelayCommandState({
+          status: "idle",
+          targetRelay: null,
+          confirmedRelay: reportedNow,
+          tone: "info",
+          message: `Backend queued '${target}', but Virtual Arduino has not acknowledged yet (${elapsedMs} ms). Verify the simulator is running.`,
+          lastLatencyMs: elapsedMs,
+        });
+        void refreshAnalytics();
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setStoredOperatorSession(null, null);
+          setOperatorAuthenticated(false);
+          setOperatorUsername(null);
+          setSessionExpiredNotice(true);
+          pendingActionRef.current = async () => {
+            await setSimulatorRelay(target);
+          };
+          setRelayCommandState({
+            status: "idle",
+            targetRelay: null,
+            confirmedRelay: prevConfirmed,
+            tone: null,
+            message: null,
+            lastLatencyMs: null,
+          });
+          setAuthModalOpen(true);
+          return false;
+        }
+        setRelayCommandState({
+          status: "error",
+          targetRelay: null,
+          confirmedRelay: prevConfirmed,
+          tone: "error",
+          message: err instanceof Error ? err.message : "Failed to send simulated ON/OFF command. Previous state restored.",
+          lastLatencyMs: Math.round(performance.now() - startedAt),
+        });
+        return false;
+      } finally {
+        relayInFlightRef.current = false;
+      }
+    },
+    [
+      operatingMode,
+      operatorAuthenticated,
+      deviceId,
+      sourceFilter,
+      latest,
+      deviceStatus,
+      simulatorState,
+      applyLiveSnapshot,
+      refreshAnalytics,
+    ]
   );
 
   return {
     deviceId,
     setDeviceId,
+    operatingMode,
+    switchOperatingMode,
     sourceFilter,
     setSourceFilter,
     historyRange,
@@ -409,6 +756,8 @@ export function useRetroGuardData(): RetroGuardStore {
     loginOperator,
     logoutOperator,
     runProtectedAction,
+    relayCommandState,
+    setSimulatorRelay,
     refreshNow,
   };
 }

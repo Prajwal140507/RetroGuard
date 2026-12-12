@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { motion } from "motion/react";
-import { AlertTriangle, CheckCircle2, Inbox } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Inbox, Info } from "lucide-react";
 
 export function LoadingSkeletonGrid({ count = 4 }: { count?: number }) {
   return (
@@ -53,7 +53,7 @@ export function StatusBanner({
   title,
   message,
 }: {
-  tone: "warning" | "error" | "success";
+  tone: "warning" | "error" | "success" | "info";
   title: string;
   message: string;
 }) {
@@ -62,8 +62,10 @@ export function StatusBanner({
       ? "border-red-200 bg-red-50/90 text-red-900"
       : tone === "success"
         ? "border-emerald-200 bg-emerald-50/90 text-emerald-900"
-        : "border-amber-200 bg-amber-50/90 text-amber-900";
-  const Icon = tone === "success" ? CheckCircle2 : AlertTriangle;
+        : tone === "info"
+          ? "border-sky-200 bg-sky-50/90 text-sky-900"
+          : "border-amber-200 bg-amber-50/90 text-amber-900";
+  const Icon = tone === "success" ? CheckCircle2 : tone === "info" ? Info : AlertTriangle;
 
   return (
     <motion.div

@@ -4,6 +4,10 @@
 !.env.example
 !.env.cloud.example
 
+# Arduino UNO R4 WiFi private credentials
+arduino_secrets.h
+firmware/**/arduino_secrets.h
+
 # Python / Backend / Simulator
 __pycache__/
 *.py[cod]

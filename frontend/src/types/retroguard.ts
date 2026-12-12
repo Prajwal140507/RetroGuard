@@ -76,6 +76,27 @@ export interface LatestTelemetryResponse {
   reading: SensorReading | null;
 }
 
+export interface LiveSnapshotResponse {
+  device: DeviceInfo;
+  is_online: boolean;
+  seconds_since_last_seen: number | null;
+  offline_timeout_seconds: number;
+  physical_relay_control_enabled: boolean;
+  latest: LatestTelemetryResponse;
+  simulator: SimulatorState | null;
+  unacknowledged_active_count: number;
+  server_time_utc: string;
+}
+
+export interface RelayCommandState {
+  status: "idle" | "sending" | "awaiting_simulator" | "error";
+  targetRelay: "ON" | "OFF" | null;
+  confirmedRelay: "ON" | "OFF" | "UNKNOWN";
+  tone: "info" | "success" | "error" | null;
+  message: string | null;
+  lastLatencyMs: number | null;
+}
+
 export interface DeviceStatusHistoryItem {
   id: number;
   device_id: string;

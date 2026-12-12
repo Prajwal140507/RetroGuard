@@ -1,6 +1,7 @@
 """Core telemetry ingestion pipeline and device initialization helpers."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from flask import current_app
 from app.analytics.ai_anomaly import predict_anomaly, serialize_deviations
 from app.analytics.energy_engine import (
@@ -25,8 +26,17 @@ from app.validation.telemetry_schema import (
 )
 
 
+def _infer_device_source(device_id: str, explicit_source: str | None = None) -> str:
+    if explicit_source in {"simulator", "hardware"}:
+        return explicit_source
+    lowered = device_id.strip().lower()
+    if lowered.startswith("retroguard-hw") or "-hw-" in lowered or lowered.endswith("-hw") or "hardware" in lowered:
+        return "hardware"
+    return "simulator"
+
+
 def ensure_default_device_seeded() -> Device:
-    """Create the default demonstration device, settings, and simulator state if absent."""
+    """Create the default demo device (with simulator state) and hardware device slot if absent."""
     default_id = current_app.config["DEFAULT_DEVICE_ID"]
     device, _ = get_or_create_device_and_settings(
         device_id=default_id,
@@ -44,24 +54,40 @@ def ensure_default_device_seeded() -> Device:
                 simulate_offline=False,
             )
         )
+
+    # Register a clean, offline-by-default hardware device slot for UNO R4 WiFi (no SimulatorState)
+    hw_id = current_app.config.get("DEFAULT_HARDWARE_DEVICE_ID", "retroguard-hw-001")
+    if hw_id != default_id:
+        get_or_create_device_and_settings(
+            device_id=hw_id,
+            source="hardware",
+            appliance_name="DC Motor Hardware Unit (UNO R4 WiFi)",
+        )
+
     db.session.commit()
     return device
 
 
 def get_or_create_device_and_settings(
     device_id: str,
-    source: str = "simulator",
+    source: str | None = None,
     appliance_name: str | None = None,
 ) -> tuple[Device, AppSetting]:
-    """Fetch or create a Device and its matching AppSetting row."""
+    """Fetch or create a Device and its matching AppSetting row, preserving source isolation."""
+    resolved_source = _infer_device_source(device_id, source)
     device = db.session.get(Device, device_id)
     if device is None:
+        default_name = (
+            "DC Motor Hardware Unit (UNO R4 WiFi)"
+            if resolved_source == "hardware"
+            else current_app.config.get("DEFAULT_APPLIANCE_NAME", device_id)
+        )
         device = Device(
             id=device_id,
-            name=appliance_name or current_app.config.get("DEFAULT_APPLIANCE_NAME", device_id),
+            name=appliance_name or default_name,
             appliance_type="dc_motor",
-            source_type=source,
-            is_demo=(source == "simulator"),
+            source_type=resolved_source,
+            is_demo=(resolved_source == "simulator"),
             tariff_inr_per_kwh=current_app.config["DEFAULT_TARIFF_INR_PER_KWH"],
             offline_timeout_seconds=current_app.config["DEVICE_OFFLINE_TIMEOUT_SECONDS"],
         )
@@ -75,7 +101,7 @@ def get_or_create_device_and_settings(
             appliance_name=device.name,
             tariff_inr_per_kwh=device.tariff_inr_per_kwh,
             offline_timeout_seconds=device.offline_timeout_seconds,
-            demo_mode=(source == "simulator"),
+            demo_mode=(device.source_type == "simulator"),
         )
         db.session.add(settings)
         db.session.flush()
@@ -115,6 +141,13 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
                 "reading": existing.to_dict(),
             },
             409,
+        )
+
+    existing_device = db.session.get(Device, validated.device_id)
+    if existing_device is not None and existing_device.source_type != validated.source:
+        raise TelemetrySchemaError(
+            f"Device '{validated.device_id}' is registered as '{existing_device.source_type}' and cannot ingest '{validated.source}' telemetry.",
+            {"device_id": validated.device_id, "expected_source": existing_device.source_type, "received_source": validated.source},
         )
 
     device, settings = get_or_create_device_and_settings(
@@ -254,6 +287,21 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
         "ai_anomaly": ai_result,
         "alerts_triggered": [a.to_dict() for a in alerts],
     }
+
+    if validated.source == "simulator":
+        sim_state = SimulatorState.query.filter_by(device_id=device.id).first()
+        if sim_state is not None:
+            response_body["simulator"] = {
+                "device_id": sim_state.device_id,
+                "is_running": sim_state.is_running,
+                "scenario": sim_state.scenario,
+                "relay_status": sim_state.relay_status,
+                "interval_seconds": sim_state.interval_seconds,
+                "simulate_offline": sim_state.simulate_offline,
+                "overrides": json.loads(sim_state.overrides_json) if sim_state.overrides_json else {},
+                "target_mode": "simulator",
+                "updated_at": ensure_utc(sim_state.updated_at).isoformat(),
+            }
 
     if validated.data_quality == "invalid":
         response_body["error"] = "INVALID_SENSOR_READING"
