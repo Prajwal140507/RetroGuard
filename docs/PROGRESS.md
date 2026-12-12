@@ -60,8 +60,9 @@ Track every phase from workspace setup to cloud readiness and future hardware do
 - [x] Configure local Git identity (`Prajwal Reddy` / `reddy2007may@gmail.com`) and create clean initial local commit on `main`
 - [ ] Request explicit user approval before publishing private `Prajwal140507/RetroGuard` to GitHub or deploying to Render
 
-## Phase 8 — Cloud Deployment & Verification (After Approval)
-- [ ] Deploy backend (and frontend) and verify health check, PostgreSQL migrations, and simulator-to-cloud flow
+## Phase 8 — Cloud Deployment & Verification
+- [x] **Phase 8A (GitHub Publishing):** Pushed `main` to private `https://github.com/Prajwal140507/RetroGuard` (`74843ced72d1eb12d6078e4c3876ef322490cdc0` synced; `121` files, `0` secrets, `PUBLIC_API_STATUS=404` private confirmed; `17/17` local tests passing; awaiting user confirmation of private GitHub Actions CI UI status)
+- [ ] **Phase 8B (Render Cloud Deployment — Free Tier):** Awaiting user approval to connect Render to `Prajwal140507/RetroGuard` and deploy `render.yaml`
 
 ## Phase 9 — Future Arduino Integration Documentation
 - [ ] Complete `firmware/README.md` (UNO R4 WiFi HTTPS flow, UNO R4 Minima gateway architecture, sensor units, calibration, safety rules)
