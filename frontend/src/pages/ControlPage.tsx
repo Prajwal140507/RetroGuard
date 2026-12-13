@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { motion } from "motion/react";
-import { CheckCircle2, Clock, Loader2, Power, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
+import { CheckCircle2, Clock, Loader2, Power, RefreshCw, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { MotorIllustration } from "../animations/MotorIllustration";
 import { StatusBanner } from "../components/UiStates";
 import type { RetroGuardStore } from "../hooks/useRetroGuardData";
@@ -17,7 +18,17 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
   const latestHwCmd = store.latestHardwareRelayCommand;
   const isBusy = cmdState.status === "sending" || cmdState.status === "awaiting_simulator";
   const isHwDryRunBusy = hwDryRunState.status === "sending" || hwDryRunState.status === "awaiting_ack";
-  const physicalEnabled = Boolean(store.deviceStatus?.physical_relay_control_enabled);
+  const physicalEnabled =
+    !store.isCachedFallback &&
+    Boolean(
+      store.deviceStatus?.physical_relay_control_enabled ??
+        store.backendHealth?.physical_relay_control_enabled
+    );
+
+  useEffect(() => {
+    void store.refreshNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.deviceId]);
   const hwLatestReading = store.latest?.reading;
   const hwOperatingStatus = device?.last_operating_status ?? "OFFLINE";
   const hwLoadLabel =
@@ -58,19 +69,41 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
       </div>
 
       {/* Mandatory Safety Architecture Notice */}
-      <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/85 px-4 py-3 text-xs text-amber-950">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-        <div>
-          <p className="font-bold">
-            Physical Relay Switching Disabled (ALLOW_PHYSICAL_RELAY_CONTROL ={" "}
-            {String(store.deviceStatus?.physical_relay_control_enabled ?? false)})
-          </p>
-          <p className="mt-0.5 leading-relaxed">
-            Controls on this page apply strictly to the <strong>Virtual Arduino Simulator</strong>. Remote cloud servers
-            must never substitute for local electrical protection, and automatic fault restarts are disabled. Physical
-            hardware actuation requires separate electrical validation and instructor supervision.
-          </p>
+      <div
+        className={`flex flex-wrap items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+          physicalEnabled
+            ? "border-emerald-200 bg-emerald-50/85 text-emerald-950"
+            : "border-amber-200 bg-amber-50/85 text-amber-950"
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          {physicalEnabled ? (
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          ) : (
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          )}
+          <div>
+            <p className="font-bold">
+              {physicalEnabled
+                ? `Instructor-Authorized Physical Control Armed (ALLOW_PHYSICAL_RELAY_CONTROL = true)`
+                : `Physical Relay Switching Disabled (ALLOW_PHYSICAL_RELAY_CONTROL = ${String(physicalEnabled)})`}
+            </p>
+            <p className="mt-0.5 leading-relaxed">
+              {physicalEnabled
+                ? "Backend authorization verified. Use Physical Motor ON/OFF or Emergency OFF below; local Arduino thermal/overcurrent cutoffs and 60s network watchdog stay active."
+                : "Automatic polling checks backend authorization every ~2.5s without needing a page reload. Demo controls stay isolated to the Virtual Arduino Simulator."}
+            </p>
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={() => void store.refreshNow()}
+          disabled={store.isSyncing}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${store.isSyncing ? "animate-spin text-blue-600" : "text-slate-500"}`} />
+          {store.isSyncing ? "Syncing..." : "Sync Status"}
+        </button>
       </div>
 
       {isHardwareMode && hwDryRunState.message && (

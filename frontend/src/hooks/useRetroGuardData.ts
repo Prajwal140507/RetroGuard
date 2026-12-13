@@ -303,6 +303,9 @@ export function useRetroGuardData(): RetroGuardStore {
       physical_relay_control_enabled: snap.physical_relay_control_enabled,
       status_history: prev?.status_history ?? [],
     }));
+    setBackendHealth((prev) =>
+      prev ? { ...prev, physical_relay_control_enabled: snap.physical_relay_control_enabled } : prev
+    );
     if (snap.simulator !== undefined) {
       setSimulatorState(snap.simulator);
     }
@@ -534,11 +537,16 @@ export function useRetroGuardData(): RetroGuardStore {
         void syncLiveSnapshot(false);
       }
     };
+    const onWindowFocus = () => {
+      void syncLiveSnapshot(false);
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onWindowFocus);
 
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onWindowFocus);
       liveAbortRef.current?.abort();
       abortRef.current?.abort();
     };
@@ -789,7 +797,10 @@ export function useRetroGuardData(): RetroGuardStore {
         return false;
       }
 
-      if (mode === "physical" && !deviceStatus?.physical_relay_control_enabled) {
+      const physicalAuthorized =
+        !isCachedFallback &&
+        Boolean(deviceStatus?.physical_relay_control_enabled ?? backendHealth?.physical_relay_control_enabled);
+      if (mode === "physical" && !physicalAuthorized) {
         setHardwareDryRunState({
           status: "error",
           targetState: null,
@@ -930,7 +941,16 @@ export function useRetroGuardData(): RetroGuardStore {
         hwDryRunInFlightRef.current = false;
       }
     },
-    [operatingMode, deviceStatus?.physical_relay_control_enabled, deviceId, sourceFilter, applyLiveSnapshot, refreshAnalytics]
+    [
+      operatingMode,
+      isCachedFallback,
+      deviceStatus?.physical_relay_control_enabled,
+      backendHealth?.physical_relay_control_enabled,
+      deviceId,
+      sourceFilter,
+      applyLiveSnapshot,
+      refreshAnalytics,
+    ]
   );
 
   const sendHardwareDryRunRelay = useCallback(
