@@ -613,6 +613,9 @@ def test_hardware_dry_run_command_flow_security_and_isolation(app, client, devic
         },
     )
     assert tel_res.status_code == 201
+    tel_raw = tel_res.get_data(as_text=True)
+    pending_offset = tel_raw.find('"pending_command"')
+    assert 0 <= pending_offset < 350, f"pending_command appeared too late at offset {pending_offset}"
     tel_json = tel_res.get_json()
     assert tel_json["physical_relay_control_enabled"] is False
     assert tel_json["pending_command"]["command_id"] == cmd_off["command_id"]

@@ -76,7 +76,7 @@ constexpr char kDataSource[] = "hardware";
 
 constexpr unsigned long kSensorIntervalMs = 1000UL;
 constexpr unsigned long kOledIntervalMs = 2500UL;
-constexpr unsigned long kCloudTxIntervalMs = 2500UL;
+constexpr unsigned long kCloudTxIntervalMs = 2000UL;
 constexpr unsigned long kWifiRetryMinMs = 5000UL;
 constexpr unsigned long kWifiRetryMaxMs = 30000UL;
 constexpr unsigned long kHealthWakeTimeoutMs = 65000UL;
@@ -773,7 +773,7 @@ int sendHttpsTelemetry(const String& jsonBody, String& outResp) {
   g_sslClient.println();
   g_sslClient.print(jsonBody);
 
-  int code = readHttpResponse(kTelemetryTimeoutMs, outResp, 3072);
+  int code = readHttpResponse(kTelemetryTimeoutMs, outResp, 4096);
   g_sslClient.stop();
   return code;
 }
@@ -783,10 +783,13 @@ bool extractJsonStringField(const String& json, int startFrom, const char* key, 
   out[0] = '\0';
   String pat = "\"";
   pat += key;
-  pat += "\":\"";
+  pat += "\":";
   int idx = json.indexOf(pat, startFrom);
   if (idx < 0) return false;
-  int valStart = idx + pat.length();
+  int p = idx + pat.length();
+  while (p < static_cast<int>(json.length()) && (json[p] == ' ' || json[p] == '\t')) p++;
+  if (p >= static_cast<int>(json.length()) || json[p] != '"') return false;
+  int valStart = p + 1;
   int valEnd = json.indexOf('"', valStart);
   if (valEnd <= valStart) return false;
   String val = json.substring(valStart, valEnd);
@@ -794,6 +797,18 @@ bool extractJsonStringField(const String& json, int startFrom, const char* key, 
   strncpy(out, val.c_str(), outSize - 1);
   out[outSize - 1] = '\0';
   return true;
+}
+
+long extractJsonLongField(const String& json, int startFrom, const char* key, long fallbackVal) {
+  String pat = "\"";
+  pat += key;
+  pat += "\":";
+  int idx = json.indexOf(pat, startFrom);
+  if (idx < 0) return fallbackVal;
+  int p = idx + pat.length();
+  while (p < static_cast<int>(json.length()) && (json[p] == ' ' || json[p] == '\t')) p++;
+  if (p >= static_cast<int>(json.length())) return fallbackVal;
+  return strtol(json.c_str() + p, nullptr, 10);
 }
 
 int sendHttpsDryRunAck(const char* commandId, const char* requestedState) {
@@ -837,6 +852,7 @@ int sendHttpsDryRunAck(const char* commandId, const char* requestedState) {
 void processPendingDryRunCommand(const String& telemetryResp) {
 #if RETROGUARD_DRY_RUN_COMMAND_ENABLED == 1
   int marker = telemetryResp.indexOf("\"pending_command\":{");
+  if (marker < 0) marker = telemetryResp.indexOf("\"pending_command\": {");
   if (marker < 0) return;
 
   char cmdId[48] = {0};
@@ -845,6 +861,13 @@ void processPendingDryRunCommand(const String& telemetryResp) {
   if (!extractJsonStringField(telemetryResp, marker, "command_id", cmdId, sizeof(cmdId))) return;
   if (!extractJsonStringField(telemetryResp, marker, "requested_state", desired, sizeof(desired))) return;
   if (!extractJsonStringField(telemetryResp, marker, "command_mode", mode, sizeof(mode))) return;
+
+  long expiresIn = extractJsonLongField(telemetryResp, marker, "expires_in_seconds", 1);
+  if (expiresIn <= 0) {
+    Serial.print("[DRY-RUN] Ignoring expired command ");
+    Serial.println(cmdId);
+    return;
+  }
 
   if (strcmp(cmdId, g_lastHandledCmdId) == 0) {
     return; // Prevent duplicate ACK on repeated delivery
@@ -863,6 +886,10 @@ void processPendingDryRunCommand(const String& telemetryResp) {
   Serial.println(" (D5 actuation DISABLED). Sending ACK...");
 
   int ackCode = sendHttpsDryRunAck(cmdId, desired);
+  if (ackCode < 0 || ackCode >= 500) {
+    delay(400);
+    ackCode = sendHttpsDryRunAck(cmdId, desired);
+  }
   Serial.print("[DRY-RUN] ACK HTTP ");
   Serial.println(ackCode);
   if (ackCode == 200 || ackCode == 409) {

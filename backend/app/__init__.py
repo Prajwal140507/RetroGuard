@@ -43,6 +43,7 @@ def create_app(config_class: type[Config] = Config, initialize_seed: bool = True
     """Create and configure the Flask application instance."""
     app = Flask(__name__)
     app.config.from_object(config_class)
+    app.json.sort_keys = False
     if not app.config.get("TESTING"):
         config_class.validate_production_safety()
 

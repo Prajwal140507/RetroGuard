@@ -827,8 +827,8 @@ export function useRetroGuardData(): RetroGuardStore {
         });
 
         const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
-        for (let attempt = 0; attempt < 10; attempt++) {
-          await new Promise((r) => window.setTimeout(r, attempt === 0 ? 900 : 1200));
+        for (let attempt = 0; attempt < 15; attempt++) {
+          await new Promise((r) => window.setTimeout(r, attempt === 0 ? 550 : 750));
           try {
             const snap = await retroApi.getLiveSnapshot(deviceId, effectiveSource);
             applyLiveSnapshot(snap);

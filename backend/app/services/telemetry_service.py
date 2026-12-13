@@ -312,15 +312,19 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
     )
     db.session.commit()
 
-    response_body = {
+    response_body: dict = {
         "status": "accepted" if validated.data_quality != "invalid" else "rejected_invalid_reading",
         "duplicate": False,
-        "reading": reading.to_dict(),
-        "energy_increment": energy_rec.to_dict(),
-        "health": health_summary,
-        "ai_anomaly": ai_result,
-        "alerts_triggered": [a.to_dict() for a in alerts],
     }
+    if validated.source == "hardware":
+        response_body["physical_relay_control_enabled"] = bool(current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"])
+        response_body["pending_command"] = checkout_pending_command_for_hardware(device.id)
+
+    response_body["reading"] = reading.to_dict()
+    response_body["energy_increment"] = energy_rec.to_dict()
+    response_body["health"] = health_summary
+    response_body["ai_anomaly"] = ai_result
+    response_body["alerts_triggered"] = [a.to_dict() for a in alerts]
 
     if validated.source == "simulator":
         sim_state = SimulatorState.query.filter_by(device_id=device.id).first()
@@ -336,9 +340,6 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
                 "target_mode": "simulator",
                 "updated_at": ensure_utc(sim_state.updated_at).isoformat(),
             }
-    elif validated.source == "hardware":
-        response_body["physical_relay_control_enabled"] = bool(current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"])
-        response_body["pending_command"] = checkout_pending_command_for_hardware(device.id)
 
     if validated.data_quality == "invalid":
         response_body["error"] = "INVALID_SENSOR_READING"
