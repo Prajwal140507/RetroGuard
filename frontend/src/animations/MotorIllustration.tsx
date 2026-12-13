@@ -16,7 +16,10 @@ export function MotorIllustration({
   size = "md",
 }: MotorIllustrationProps) {
   const isOnline = operatingStatus !== "OFFLINE";
-  const isRunning = isOnline && relayStatus === "ON" && (operatingStatus === "RUNNING" || operatingStatus === "FAULT");
+  const isRunning =
+    isOnline &&
+    relayStatus !== "OFF" &&
+    (operatingStatus === "RUNNING" || (operatingStatus === "FAULT" && relayStatus === "ON"));
   const isFault = operatingStatus === "FAULT" || (vibrationG !== null && vibrationG !== undefined && vibrationG >= 0.5);
   const isWarm = temperatureC !== null && temperatureC !== undefined && temperatureC >= 45;
 

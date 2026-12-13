@@ -26,10 +26,9 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
       : hwOperatingStatus;
   const isHwVisualOn =
     physicalEnabled &&
-    ((latestHwCmd?.command_mode === "physical" &&
-      (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
-      latestHwCmd.requested_state === "ON") ||
-      hwDryRunState.targetState === "ON");
+    latestHwCmd?.command_mode === "physical" &&
+    (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
+    latestHwCmd.requested_state === "ON";
   const displayTarget = cmdState.targetRelay ?? simRelay;
   const isVisualOn = isHardwareMode ? isHwVisualOn : displayTarget === "ON";
   const reducedMotion = store.settings?.reduced_motion ?? false;

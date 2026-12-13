@@ -73,7 +73,7 @@ export function DashboardPage({ store, onNavigate }: DashboardPageProps) {
       ? { label: isStale ? "Stale" : "Missing", level: "muted" as const }
       : reading.voltage > vOver
         ? { label: "Overvoltage", level: "critical" as const }
-        : reading.relay_status === "ON" && reading.voltage < vUnder
+        : (reading.relay_status === "ON" || reading.operating_status === "RUNNING") && reading.voltage < vUnder
           ? { label: "Undervoltage", level: "warning" as const }
           : { label: "Normal", level: "normal" as const };
 
