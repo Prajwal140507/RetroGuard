@@ -63,6 +63,7 @@ export interface RetroGuardStore {
   alertFrequency: AlertFrequency | null;
   unackActiveAlerts: number;
   settings: AppSettings | null;
+  applySettingsSnapshot: (next: AppSettings) => void;
   simulatorState: SimulatorState | null;
   supportedScenarios: string[];
   simulatorCommands: SimulatorCommand[];
@@ -193,6 +194,7 @@ export function useRetroGuardData(): RetroGuardStore {
     setEnergy(null);
     setAlerts([]);
     setUnackActiveAlerts(0);
+    setSettings(null);
     setSimulatorState(null);
     setSimulatorCommands([]);
     lastSampleIdRef.current = null;
@@ -225,6 +227,7 @@ export function useRetroGuardData(): RetroGuardStore {
       setEnergy(null);
       setAlerts([]);
       setUnackActiveAlerts(0);
+      setSettings(null);
       setSimulatorState(null);
       setSimulatorCommands([]);
       lastSampleIdRef.current = null;
@@ -524,6 +527,8 @@ export function useRetroGuardData(): RetroGuardStore {
         pendingActionRef.current = null;
         await fn();
         await refreshNow();
+      } else {
+        void refreshNow();
       }
     },
     [refreshNow]
@@ -745,6 +750,7 @@ export function useRetroGuardData(): RetroGuardStore {
     alertFrequency,
     unackActiveAlerts,
     settings,
+    applySettingsSnapshot: setSettings,
     simulatorState,
     supportedScenarios,
     simulatorCommands,

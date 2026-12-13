@@ -433,6 +433,35 @@ def test_hardware_unpowered_and_6v_profile_analytics(client, device_headers, ope
     assert idle_health["health_status"] == "insufficient_data"
     assert idle_health["health_label"] == "Idle Baseline (No Motor Load)"
 
+    # Explicit operator update to retroguard-hw-001 settings persists & keeps retroguard-demo-001 isolated
+    upd_res = client.put(
+        "/api/v1/settings",
+        headers=operator_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "thresholds": {
+                "overvoltage_v": 7.1,
+                "undervoltage_v": 4.9,
+                "overcurrent_a": 0.4,
+                "idle_current_threshold_a": 0.012,
+                "overtemperature_c": 46.0,
+                "vibration_warning_g": 0.25,
+                "vibration_critical_g": 0.5,
+            },
+        },
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.get_json()["settings"]["thresholds"]["overvoltage_v"] == 7.1
+    assert upd_res.get_json()["settings"]["thresholds"]["idle_current_threshold_a"] == 0.012
+
+    hw_after = client.get("/api/v1/settings?device_id=retroguard-hw-001", headers=operator_headers).get_json()
+    demo_after = client.get("/api/v1/settings?device_id=retroguard-demo-001", headers=operator_headers).get_json()
+    assert hw_after["thresholds"]["overvoltage_v"] == 7.1
+    assert hw_after["thresholds"]["idle_current_threshold_a"] == 0.012
+    assert demo_after["thresholds"]["overvoltage_v"] == 5.6
+    assert demo_after["thresholds"]["idle_current_threshold_a"] == 0.05
+
+
 
 
 
