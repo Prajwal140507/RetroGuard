@@ -423,6 +423,31 @@ export const retroApi = {
       true
     ),
 
+  enqueueHardwarePhysicalRelay: (
+    deviceId: string,
+    desiredState: "ON" | "OFF",
+    opts: { emergencyStop?: boolean; clientRequestId?: string; ttlSeconds?: number } = {}
+  ) =>
+    requestJson<{
+      status: string;
+      deduplicated: boolean;
+      physical_relay_control_enabled: boolean;
+      command: HardwareRelayCommand;
+    }>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/relay`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          desired_state: desiredState,
+          emergency_stop: Boolean(opts.emergencyStop),
+          ...(opts.clientRequestId ? { client_request_id: opts.clientRequestId } : {}),
+          ttl_seconds: opts.ttlSeconds ?? 15,
+        }),
+      },
+      true,
+      true
+    ),
+
   getHardwareRelayCommands: (deviceId: string, limit = 20, signal?: AbortSignal) =>
     requestJson<{
       device_id: string;

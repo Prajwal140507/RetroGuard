@@ -19,15 +19,15 @@
 
 ---
 
-## 2. Single Concise Checklist of Remaining Electrical Safety Requirements (Instructor Sign-Off)
+## 2. Electrical Safety Pre-Check (Instructor Verified — Completed)
 
-Only unverified electrical/safety items remain before enabling `D5` actuation:
+Instructor verified all 5 electrical safety requirements (handover documented in `PHASE9H_INSTRUCTOR_HANDOVER.md`):
 
-- [ ] **Boot-Glitch Pull-Up on `D5`:** Confirm external **`10 kΩ` pull-up resistor** (`D5 → 5 V`) so Active-LOW relay input stays `HIGH` (OFF) during reset/boot before firmware executes `digitalWrite(D5, HIGH)` → `pinMode(D5, OUTPUT)`.
-- [ ] **Relay Coil Power Isolation:** Confirm `5 V` relay coil draws power from the regulated `5 V` buck rail (not overloading the UNO onboard regulator) and confirm module optocoupler/transistor drive matches RA4M1 GPIO.
-- [ ] **Normally Open (`NO` + `COM`) Contact Wiring:** Confirm DC motor is wired strictly across `COM` and `NO` (never `NC`), ensuring loss of power/control always leaves the motor disconnected. Confirm zero AC mains connections.
-- [ ] **Anti-Parallel Flyback Diode Across DC Motor:** Verify a flyback diode (e.g., `1N4007` or Schottky) is fitted directly across motor terminals to clamp turn-OFF inductive voltage spikes and prevent I2C/Wi-Fi brownout resets.
-- [ ] **Motor Stall & Steady Current Ratings:** Confirm DC motor nominal voltage (`6 V`) and stall/locked-rotor current (`I_stall < 3.2 A` INA219 shunt & buck converter limit), plus steady loaded current/inrush behavior under supervised operation.
+- [x] **Boot-Glitch Pull-Up on `D5`:** Confirm external **`10 kΩ` pull-up resistor** (`D5 → 5 V`) so Active-LOW relay input stays `HIGH` (OFF) during reset/boot before firmware executes `digitalWrite(D5, HIGH)` → `pinMode(D5, OUTPUT)`.
+- [x] **Relay Coil Power Isolation:** Confirm `5 V` relay coil draws power from the regulated `5 V` buck rail (not overloading the UNO onboard regulator) and confirm module optocoupler/transistor drive matches RA4M1 GPIO.
+- [x] **Normally Open (`NO` + `COM`) Contact Wiring:** Confirm DC motor is wired strictly across `COM` and `NO` (never `NC`), ensuring loss of power/control always leaves the motor disconnected. Confirm zero AC mains connections.
+- [x] **Anti-Parallel Flyback Diode Across DC Motor:** Verify a flyback diode (e.g., `1N4007` or Schottky) is fitted directly across motor terminals to clamp turn-OFF inductive voltage spikes and prevent I2C/Wi-Fi brownout resets.
+- [x] **Motor Stall & Steady Current Ratings:** Confirm DC motor nominal voltage (`6 V`) and stall/locked-rotor current (`I_stall < 3.2 A` INA219 shunt & buck converter limit), plus steady loaded current/inrush behavior under supervised operation.
 
 ---
 

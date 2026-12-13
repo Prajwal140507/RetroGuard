@@ -36,6 +36,7 @@ from app.services.relay_command_service import (
     acknowledge_hardware_relay_command,
     checkout_pending_command_for_hardware,
     enqueue_hardware_relay_dry_run,
+    enqueue_hardware_relay_physical_command,
     is_hardware_device_id,
     list_hardware_relay_commands,
 )
@@ -642,22 +643,39 @@ def export_device_report_pdf(device_id: str):
 
 @telemetry_bp.post("/devices/<device_id>/relay")
 @require_operator_auth
-def physical_relay_control_placeholder(device_id: str):
-    """Documented future physical relay API — intentionally disabled for safety."""
-    return (
-        jsonify(
-            {
-                "error": "PHYSICAL_CONTROL_DISABLED",
-                "device_id": device_id,
-                "message": (
-                    "Remote physical relay control is disabled during software development. "
-                    "Use /api/v1/simulator/control for demonstration state changes. "
-                    "Physical actuation requires separate hardware validation and instructor approval."
-                ),
-            }
-        ),
-        403,
+def physical_relay_control_endpoint(device_id: str):
+    """Physical relay control API — locked behind ALLOW_PHYSICAL_RELAY_CONTROL until safety sign-off."""
+    if not current_app.config.get("ALLOW_PHYSICAL_RELAY_CONTROL", False):
+        return (
+            jsonify(
+                {
+                    "error": "PHYSICAL_CONTROL_DISABLED",
+                    "device_id": device_id,
+                    "message": (
+                        "Remote physical relay control is disabled during software development. "
+                        "Use /api/v1/simulator/control for demonstration state changes. "
+                        "Physical actuation requires separate hardware validation and instructor approval."
+                    ),
+                }
+            ),
+            403,
+        )
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "VALIDATION_ERROR", "message": "JSON object required."}), 400
+
+    from flask import g
+
+    resp, code = enqueue_hardware_relay_physical_command(
+        device_id=device_id,
+        desired_state=body.get("desired_state") or body.get("relay_status") or "",
+        requested_by=getattr(g, "current_operator", "operator"),
+        client_request_id=body.get("client_request_id"),
+        ttl_seconds=body.get("ttl_seconds", 15),
+        emergency_stop=bool(body.get("emergency_stop", False)),
     )
+    return jsonify(resp), code
 
 
 @telemetry_bp.post("/devices/<device_id>/relay/dry-run")

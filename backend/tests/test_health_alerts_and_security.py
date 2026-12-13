@@ -685,6 +685,132 @@ def test_hardware_dry_run_command_flow_security_and_isolation(app, client, devic
     assert stale_ack.get_json()["error"] == "COMMAND_EXPIRED"
 
 
+def test_gated_physical_relay_flow_emergency_stop_and_lock_enforcement(app, client, device_headers, operator_headers):
+    """Verify physical control stays locked by default and obeys emergency OFF + contact separation when armed."""
+    # Default config keeps physical control locked (403)
+    assert app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] is False
+    locked_res = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay",
+        headers=operator_headers,
+        json={"desired_state": "ON"},
+    )
+    assert locked_res.status_code == 403
+    assert locked_res.get_json()["error"] == "PHYSICAL_CONTROL_DISABLED"
+
+    # Simulate instructor-approved test unlock in memory only
+    app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] = True
+    try:
+        # Simulator devices remain strictly isolated (403)
+        demo_block = client.post(
+            "/api/v1/devices/retroguard-demo-001/relay",
+            headers=operator_headers,
+            json={"desired_state": "ON"},
+        )
+        assert demo_block.status_code == 403
+        assert demo_block.get_json()["error"] == "SIMULATOR_HARDWARE_ISOLATION"
+
+        # Enqueue Physical ON
+        on_res = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers=operator_headers,
+            json={"desired_state": "ON", "ttl_seconds": 15},
+        )
+        assert on_res.status_code == 202
+        on_cmd = on_res.get_json()["command"]
+        assert on_cmd["command_mode"] == "physical"
+
+        # Emergency OFF supersedes active ON immediately
+        estop_res = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers=operator_headers,
+            json={"desired_state": "ON", "emergency_stop": True},
+        )
+        assert estop_res.status_code == 202
+        estop_cmd = estop_res.get_json()["command"]
+        assert estop_cmd["requested_state"] == "OFF"
+
+        # Hardware telemetry checkout delivers emergency OFF (superseding ON)
+        tel = client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-hw-001",
+                "sample_id": "hw-phys-gate-1",
+                "source": "hardware",
+                "timestamp": _iso(datetime.now(timezone.utc)),
+                "voltage": 6.0,
+                "current": 0.0,
+                "temperature": 26.8,
+                "vibration": 0.003,
+                "relay_status": "UNKNOWN",
+            },
+        )
+        assert tel.status_code == 201
+        pending = tel.get_json()["pending_command"]
+        assert pending["command_id"] == estop_cmd["command_id"]
+        assert pending["command_mode"] == "physical"
+        assert pending["physical_actuation"] is True
+
+        # ACK without contact feedback keeps status='acknowledged' and physical_confirmed_state='UNKNOWN'
+        ack = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay/ack",
+            headers=device_headers,
+            json={
+                "command_id": estop_cmd["command_id"],
+                "status": "acknowledged",
+                "physical_actuation": True,
+                "physical_relay_state": "UNKNOWN",
+            },
+        )
+        assert ack.status_code == 200
+        assert ack.get_json()["command"]["status"] == "acknowledged"
+        assert ack.get_json()["command"]["physical_confirmed_state"] == "UNKNOWN"
+
+        # Rejected ACK (e.g. LOCAL_SAFETY_TRIP) and contact-confirmed ACK behave distinctly
+        on2 = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers=operator_headers,
+            json={"desired_state": "ON", "ttl_seconds": 15},
+        ).get_json()["command"]
+        rej_ack = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay/ack",
+            headers=device_headers,
+            json={
+                "command_id": on2["command_id"],
+                "status": "rejected",
+                "physical_actuation": False,
+                "physical_relay_state": "OFF",
+                "note": "Rejected ON: local safety trip latched.",
+            },
+        )
+        assert rej_ack.status_code == 200
+        assert rej_ack.get_json()["command"]["status"] == "rejected"
+        assert rej_ack.get_json()["command"]["confirmed_at"] is None
+
+        on3 = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers=operator_headers,
+            json={"desired_state": "ON", "ttl_seconds": 15},
+        ).get_json()["command"]
+        conf_ack = client.post(
+            "/api/v1/devices/retroguard-hw-001/relay/ack",
+            headers=device_headers,
+            json={
+                "command_id": on3["command_id"],
+                "status": "acknowledged",
+                "physical_actuation": True,
+                "physical_relay_state": "ON",
+            },
+        )
+        assert conf_ack.status_code == 200
+        assert conf_ack.get_json()["command"]["status"] == "confirmed"
+        assert conf_ack.get_json()["command"]["physical_confirmed_state"] == "ON"
+        assert conf_ack.get_json()["command"]["confirmed_at"] is not None
+    finally:
+        app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] = False
+
+
+
 
 
 

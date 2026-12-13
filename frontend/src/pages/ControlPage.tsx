@@ -17,8 +17,21 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
   const latestHwCmd = store.latestHardwareRelayCommand;
   const isBusy = cmdState.status === "sending" || cmdState.status === "awaiting_simulator";
   const isHwDryRunBusy = hwDryRunState.status === "sending" || hwDryRunState.status === "awaiting_ack";
+  const physicalEnabled = Boolean(store.deviceStatus?.physical_relay_control_enabled);
+  const hwLatestReading = store.latest?.reading;
+  const hwOperatingStatus = device?.last_operating_status ?? "OFFLINE";
+  const hwLoadLabel =
+    hwLatestReading?.current !== null && hwLatestReading?.current !== undefined
+      ? `${hwOperatingStatus} (${hwLatestReading.current.toFixed(3)} A • ${(hwLatestReading.power_w ?? 0).toFixed(2)} W)`
+      : hwOperatingStatus;
+  const isHwVisualOn =
+    physicalEnabled &&
+    ((latestHwCmd?.command_mode === "physical" &&
+      (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
+      latestHwCmd.requested_state === "ON") ||
+      hwDryRunState.targetState === "ON");
   const displayTarget = cmdState.targetRelay ?? simRelay;
-  const isVisualOn = displayTarget === "ON";
+  const isVisualOn = isHardwareMode ? isHwVisualOn : displayTarget === "ON";
   const reducedMotion = store.settings?.reduced_motion ?? false;
 
   const toggleDemoRelay = async (next: "ON" | "OFF") => {
@@ -29,6 +42,11 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
   const triggerHardwareDryRun = async (next: "ON" | "OFF") => {
     if (isHwDryRunBusy) return;
     await store.sendHardwareDryRunRelay(next);
+  };
+
+  const triggerHardwarePhysical = async (next: "ON" | "OFF", emergencyStop = false) => {
+    if (!physicalEnabled) return;
+    await store.sendHardwarePhysicalRelay(next, emergencyStop);
   };
 
   return (
@@ -126,15 +144,29 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
         <section className="rg-card space-y-5 p-5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[10px] font-bold text-violet-800 uppercase">
-                {isHardwareMode ? "Locked in Hardware Mode" : "Simulation Control Only"}
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                  isHardwareMode
+                    ? physicalEnabled
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                    : "bg-violet-100 text-violet-800"
+                }`}
+              >
+                {isHardwareMode
+                  ? physicalEnabled
+                    ? "Hardware Control Armed (Supervised)"
+                    : "Physical Actuation Locked"
+                  : "Simulation Control Only"}
               </span>
               <h3 className="mt-1 font-display text-base font-bold text-slate-900">
-                Demo Appliance ON / OFF Switch
+                {isHardwareMode ? "Physical DC Motor ON / OFF Switch" : "Demo Appliance ON / OFF Switch"}
               </h3>
               <p className="text-xs text-slate-500">
                 {isHardwareMode
-                  ? "Hardware Mode is active (retroguard-hw-001). Demo simulator switches are disabled so they never affect real hardware."
+                  ? physicalEnabled
+                    ? "Authenticated operator control for retroguard-hw-001. Commanded state and INA219 load readings are tracked separately."
+                    : "Hardware Mode is active (retroguard-hw-001). Physical GPIO switching stays locked OFF pending instructor electrical safety verification."
                   : "Updates simulated relay state in backend database for the Virtual Arduino client."}
               </p>
             </div>
@@ -143,21 +175,29 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
             <div className="flex flex-col items-end gap-1.5">
               <button
                 type="button"
-                disabled={isHardwareMode || isBusy}
-                aria-busy={isBusy}
+                disabled={isHardwareMode ? !physicalEnabled || isHwDryRunBusy : isBusy}
+                aria-busy={isHardwareMode ? isHwDryRunBusy : isBusy}
                 aria-label={
-                  isBusy
-                    ? displayTarget === "ON"
-                      ? "Starting simulated appliance"
-                      : "Stopping simulated appliance"
-                    : `Toggle simulated appliance ${isVisualOn ? "OFF" : "ON"}`
+                  isHardwareMode
+                    ? !physicalEnabled
+                      ? "Physical relay switch locked pending instructor safety verification"
+                      : `Toggle physical DC motor ${isVisualOn ? "OFF" : "ON"}`
+                    : isBusy
+                      ? displayTarget === "ON"
+                        ? "Starting simulated appliance"
+                        : "Stopping simulated appliance"
+                      : `Toggle simulated appliance ${isVisualOn ? "OFF" : "ON"}`
                 }
-                onClick={() => toggleDemoRelay(isVisualOn ? "OFF" : "ON")}
+                onClick={() =>
+                  isHardwareMode
+                    ? triggerHardwarePhysical(isVisualOn ? "OFF" : "ON", false)
+                    : toggleDemoRelay(isVisualOn ? "OFF" : "ON")
+                }
                 aria-pressed={isVisualOn}
                 className={`relative flex h-11 w-24 items-center rounded-full p-1 transition-colors duration-150 disabled:cursor-not-allowed ${
-                  isHardwareMode ? "opacity-50" : ""
+                  isHardwareMode && !physicalEnabled ? "opacity-50" : ""
                 } ${
-                  isBusy
+                  (isHardwareMode ? isHwDryRunBusy : isBusy)
                     ? "bg-blue-500 ring-2 ring-blue-300 ring-offset-1"
                     : isVisualOn
                       ? "bg-emerald-500"
@@ -171,10 +211,18 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                     reducedMotion ? { duration: 0.01 } : { type: "spring", stiffness: 520, damping: 34 }
                   }
                   className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ${
-                    isBusy ? "text-blue-600" : isVisualOn ? "text-emerald-600" : "text-slate-500"
+                    (isHardwareMode ? isHwDryRunBusy : isBusy)
+                      ? "text-blue-600"
+                      : isVisualOn
+                        ? "text-emerald-600"
+                        : "text-slate-500"
                   }`}
                 >
-                  {isBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
+                  {(isHardwareMode ? isHwDryRunBusy : isBusy) ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Power className="h-4 w-4" />
+                  )}
                 </motion.span>
                 <span className="pointer-events-none absolute inset-x-3 flex justify-between text-[10px] font-extrabold text-white">
                   <span className={isVisualOn ? "opacity-100" : "opacity-0"}>ON</span>
@@ -182,30 +230,64 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                 </span>
               </button>
               <span className="text-[11px] font-semibold text-slate-600" aria-live="polite">
-                {cmdState.status === "sending"
-                  ? displayTarget === "ON"
-                    ? "Starting..."
-                    : "Stopping..."
-                  : cmdState.status === "awaiting_simulator"
-                    ? "Confirming with simulator..."
-                    : `Confirmed: ${confirmedRelay}`}
+                {isHardwareMode
+                  ? !physicalEnabled
+                    ? "Locked (D5 OFF)"
+                    : isHwDryRunBusy
+                      ? `Commanding ${hwDryRunState.targetState}...`
+                      : `Relay Sense: ${confirmedRelay}`
+                  : cmdState.status === "sending"
+                    ? displayTarget === "ON"
+                      ? "Starting..."
+                      : "Stopping..."
+                    : cmdState.status === "awaiting_simulator"
+                      ? "Confirming with simulator..."
+                      : `Confirmed: ${confirmedRelay}`}
               </span>
             </div>
           </div>
 
           {isHardwareMode ? (
             <div className="space-y-4">
+              {/* Physical control buttons (gated until instructor sign-off) */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <button
+                  type="button"
+                  disabled={!physicalEnabled || isHwDryRunBusy}
+                  onClick={() => triggerHardwarePhysical("ON", false)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Power className="h-3.5 w-3.5" /> Physical Motor ON
+                </button>
+                <button
+                  type="button"
+                  disabled={!physicalEnabled || isHwDryRunBusy}
+                  onClick={() => triggerHardwarePhysical("OFF", false)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Power className="h-3.5 w-3.5" /> Physical Motor OFF
+                </button>
+                <button
+                  type="button"
+                  disabled={!physicalEnabled}
+                  onClick={() => triggerHardwarePhysical("OFF", true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-red-300 bg-red-50 px-3 py-2.5 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" /> Emergency OFF
+                </button>
+              </div>
+
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 uppercase">
-                      Phase 9G Non-Actuating Dry-Run
+                      Phase 9G / 9H Command &amp; Load Verification
                     </span>
                     <h4 className="mt-1 font-display text-sm font-bold text-slate-900">
-                      Hardware Mode Command Pipeline Test (D5 Disabled)
+                      Hardware Dry-Run Test &amp; State Separation
                     </h4>
                     <p className="mt-0.5 text-xs text-slate-600">
-                      Verifies authenticated Website → Backend → UNO R4 WiFi delivery &amp; ACK without energizing the physical relay.
+                      Commanded GPIO state, Arduino acknowledgement, INA219 motor load verification, and physical relay contact confirmation are tracked independently.
                     </p>
                   </div>
                   {hwDryRunState.lastLatencyMs !== null && (
@@ -215,10 +297,10 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                   )}
                 </div>
 
-                {/* Distinct Requested / Acknowledged / Physically Confirmed states */}
-                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                {/* Distinct Requested / Acknowledged / INA219 Load / Physically Confirmed states */}
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                   <div className="rounded-xl border border-emerald-100 bg-white p-3">
-                    <p className="text-[10px] font-semibold text-slate-400 uppercase">1. Requested State</p>
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">1. Commanded State</p>
                     <p className="mt-1 font-display text-sm font-bold text-slate-900">
                       {latestHwCmd ? `${latestHwCmd.requested_state} (${latestHwCmd.status})` : "None"}
                     </p>
@@ -228,12 +310,12 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                   </div>
 
                   <div className="rounded-xl border border-emerald-100 bg-white p-3">
-                    <p className="text-[10px] font-semibold text-slate-400 uppercase">2. Arduino Acknowledged</p>
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">2. Arduino ACK</p>
                     <p className="mt-1 flex items-center gap-1.5 font-display text-sm font-bold text-slate-900">
-                      {latestHwCmd?.status === "acknowledged" ? (
+                      {latestHwCmd?.status === "acknowledged" || latestHwCmd?.status === "confirmed" ? (
                         <>
                           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                          {latestHwCmd.requested_state} (Dry-Run)
+                          {latestHwCmd.requested_state} ({latestHwCmd.command_mode})
                         </>
                       ) : latestHwCmd?.status === "expired" ? (
                         <span className="text-amber-700">Expired (TTL)</span>
@@ -253,13 +335,21 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                     </p>
                   </div>
 
+                  <div className="rounded-xl border border-sky-100 bg-white p-3">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">3. INA219 Motor Load</p>
+                    <p className="mt-1 font-display text-xs font-bold text-slate-900">{hwLoadLabel}</p>
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      Current flow check (not contact sense)
+                    </p>
+                  </div>
+
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
-                    <p className="text-[10px] font-semibold text-amber-800 uppercase">3. Physically Confirmed</p>
+                    <p className="text-[10px] font-semibold text-amber-800 uppercase">4. Relay Contact Sense</p>
                     <p className="mt-1 font-display text-sm font-bold text-amber-900">
                       {latestHwCmd?.physical_confirmed_state ?? confirmedRelay}
                     </p>
                     <p className="mt-0.5 text-[10px] text-amber-700">
-                      Physical GPIO switching locked OFF
+                      {physicalEnabled ? "Contact feedback state" : "GPIO switching locked OFF"}
                     </p>
                   </div>
                 </div>

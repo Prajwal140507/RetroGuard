@@ -89,6 +89,7 @@ export interface RetroGuardStore {
   setSimulatorRelay: (target: "ON" | "OFF") => Promise<boolean>;
   hardwareDryRunState: HardwareDryRunUiState;
   sendHardwareDryRunRelay: (target: "ON" | "OFF") => Promise<boolean>;
+  sendHardwarePhysicalRelay: (target: "ON" | "OFF", emergencyStop?: boolean) => Promise<boolean>;
 
   refreshNow: () => Promise<void>;
 }
@@ -775,26 +776,37 @@ export function useRetroGuardData(): RetroGuardStore {
     ]
   );
 
-  const sendHardwareDryRunRelay = useCallback(
-    async (target: "ON" | "OFF"): Promise<boolean> => {
+  const sendHardwareRelayCommand = useCallback(
+    async (target: "ON" | "OFF", mode: "dry_run" | "physical", emergencyStop = false): Promise<boolean> => {
       if (operatingMode !== "hardware") {
         setHardwareDryRunState({
           status: "error",
           targetState: null,
           tone: "error",
-          message: "Dry-run hardware commands are only available in Hardware Mode.",
+          message: "Hardware commands are only available in Hardware Mode.",
           lastLatencyMs: null,
         });
         return false;
       }
 
-      if (hwDryRunInFlightRef.current) {
+      if (mode === "physical" && !deviceStatus?.physical_relay_control_enabled) {
+        setHardwareDryRunState({
+          status: "error",
+          targetState: null,
+          tone: "error",
+          message: "Physical relay control is locked disabled pending instructor electrical safety verification.",
+          lastLatencyMs: null,
+        });
+        return false;
+      }
+
+      if (hwDryRunInFlightRef.current && !emergencyStop) {
         return false;
       }
 
       if (!authRef.current) {
         pendingActionRef.current = async () => {
-          await sendHardwareDryRunRelay(target);
+          await sendHardwareRelayCommand(target, mode, emergencyStop);
         };
         setAuthModalOpen(true);
         return false;
@@ -802,17 +814,26 @@ export function useRetroGuardData(): RetroGuardStore {
 
       const startedAt = performance.now();
       const clientRequestId = `ui-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+      const effectiveTarget: "ON" | "OFF" = emergencyStop ? "OFF" : target;
+      const modeLabel = mode === "physical" ? (emergencyStop ? "EMERGENCY OFF" : `Physical ${effectiveTarget}`) : `Dry-Run ${effectiveTarget}`;
       hwDryRunInFlightRef.current = true;
       setHardwareDryRunState({
         status: "sending",
-        targetState: target,
+        targetState: effectiveTarget,
         tone: "info",
-        message: `Queuing non-actuating Dry-Run ${target} request...`,
+        message: `Queuing ${modeLabel} request...`,
         lastLatencyMs: null,
       });
 
       try {
-        const res = await retroApi.enqueueHardwareDryRun(deviceId, target, clientRequestId, 20);
+        const res =
+          mode === "physical"
+            ? await retroApi.enqueueHardwarePhysicalRelay(deviceId, effectiveTarget, {
+                emergencyStop,
+                clientRequestId,
+                ttlSeconds: 15,
+              })
+            : await retroApi.enqueueHardwareDryRun(deviceId, effectiveTarget, clientRequestId, 20);
         const queuedCmd = res.command;
         setLatestHardwareRelayCommand(queuedCmd);
         setHardwareRelayCommands((prev) => [queuedCmd, ...prev.filter((c) => c.command_id !== queuedCmd.command_id)].slice(0, 20));
@@ -820,9 +841,9 @@ export function useRetroGuardData(): RetroGuardStore {
         const backendMs = Math.round(performance.now() - startedAt);
         setHardwareDryRunState({
           status: "awaiting_ack",
-          targetState: target,
+          targetState: effectiveTarget,
           tone: "info",
-          message: `Dry-Run ${target} queued (${backendMs} ms, ID ${queuedCmd.command_id}). Awaiting Arduino delivery & ACK (D5 disabled)...`,
+          message: `${modeLabel} queued (${backendMs} ms, ID ${queuedCmd.command_id}). Awaiting UNO R4 WiFi delivery & ACK...`,
           lastLatencyMs: backendMs,
         });
 
@@ -834,13 +855,16 @@ export function useRetroGuardData(): RetroGuardStore {
             applyLiveSnapshot(snap);
             const tracked = snap.hardware_relay_command;
             if (tracked && tracked.command_id === queuedCmd.command_id) {
-              if (tracked.status === "acknowledged") {
+              if (tracked.status === "acknowledged" || tracked.status === "confirmed") {
                 const totalMs = Math.round(performance.now() - startedAt);
                 setHardwareDryRunState({
                   status: "idle",
                   targetState: null,
                   tone: "success",
-                  message: `Arduino acknowledged Dry-Run ${target} in ${totalMs} ms (Physical actuation: DISABLED, Confirmed state: ${tracked.physical_confirmed_state}).`,
+                  message:
+                    mode === "physical"
+                      ? `Arduino ${tracked.status} ${modeLabel} in ${totalMs} ms (Relay contact: ${tracked.physical_confirmed_state}, Load state: ${snap.device.last_operating_status}).`
+                      : `Arduino acknowledged Dry-Run ${effectiveTarget} in ${totalMs} ms (Physical actuation: DISABLED, Confirmed state: ${tracked.physical_confirmed_state}).`,
                   lastLatencyMs: totalMs,
                 });
                 void refreshAnalytics();
@@ -852,7 +876,7 @@ export function useRetroGuardData(): RetroGuardStore {
                   status: "idle",
                   targetState: null,
                   tone: "error",
-                  message: `Dry-Run ${target} ended as '${tracked.status}': ${tracked.ack_note}`,
+                  message: `${modeLabel} ended as '${tracked.status}': ${tracked.ack_note}`,
                   lastLatencyMs: totalMs,
                 });
                 void refreshAnalytics();
@@ -869,7 +893,7 @@ export function useRetroGuardData(): RetroGuardStore {
           status: "idle",
           targetState: null,
           tone: "info",
-          message: `Dry-Run ${target} queued (${queuedCmd.command_id}); awaiting UNO R4 WiFi telemetry cycle or upload of dry-run receiver firmware.`,
+          message: `${modeLabel} queued (${queuedCmd.command_id}); awaiting UNO R4 WiFi telemetry cycle.`,
           lastLatencyMs: elapsedMs,
         });
         void refreshAnalytics();
@@ -882,7 +906,7 @@ export function useRetroGuardData(): RetroGuardStore {
           setOperatorUsername(null);
           setSessionExpiredNotice(true);
           pendingActionRef.current = async () => {
-            await sendHardwareDryRunRelay(target);
+            await sendHardwareRelayCommand(target, mode, emergencyStop);
           };
           setHardwareDryRunState({
             status: "idle",
@@ -898,7 +922,7 @@ export function useRetroGuardData(): RetroGuardStore {
           status: "error",
           targetState: null,
           tone: "error",
-          message: err instanceof Error ? err.message : "Failed to queue dry-run relay command.",
+          message: err instanceof Error ? err.message : `Failed to queue ${modeLabel} command.`,
           lastLatencyMs: Math.round(performance.now() - startedAt),
         });
         return false;
@@ -906,7 +930,17 @@ export function useRetroGuardData(): RetroGuardStore {
         hwDryRunInFlightRef.current = false;
       }
     },
-    [operatingMode, deviceId, sourceFilter, applyLiveSnapshot, refreshAnalytics]
+    [operatingMode, deviceStatus?.physical_relay_control_enabled, deviceId, sourceFilter, applyLiveSnapshot, refreshAnalytics]
+  );
+
+  const sendHardwareDryRunRelay = useCallback(
+    (target: "ON" | "OFF") => sendHardwareRelayCommand(target, "dry_run", false),
+    [sendHardwareRelayCommand]
+  );
+
+  const sendHardwarePhysicalRelay = useCallback(
+    (target: "ON" | "OFF", emergencyStop = false) => sendHardwareRelayCommand(target, "physical", emergencyStop),
+    [sendHardwareRelayCommand]
   );
 
   return {
@@ -957,6 +991,7 @@ export function useRetroGuardData(): RetroGuardStore {
     setSimulatorRelay,
     hardwareDryRunState,
     sendHardwareDryRunRelay,
+    sendHardwarePhysicalRelay,
     refreshNow,
   };
 }

@@ -14,13 +14,18 @@
  */
 #define RETROGUARD_CLOUD_TELEMETRY_ENABLED 1
 
-// Mandatory safety lock: remote/automatic physical relay switching MUST remain 0.
+// Mandatory dual safety lock: BOTH flags must stay 0 until instructor signs off
+// on electrical safety (10k pull-up on D5, flyback diode, NO+COM, I_stall).
 #define RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED 0
-static_assert(RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 0,
-              "Physical relay actuation must remain disabled.");
+#define RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF 0
+static_assert(RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 0 &&
+              RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF == 0,
+              "Physical relay actuation must remain disabled until instructor safety verification.");
 
 // Phase 9G dry-run command acknowledgement (non-actuating: D5 remains INPUT).
 #define RETROGUARD_DRY_RUN_COMMAND_ENABLED 1
+// Set to 1 only if a physical switched-node feedback wire is fitted & verified.
+#define RETROGUARD_HAS_PHYSICAL_FEEDBACK_PIN 0
 
 #include <Wire.h>
 #include <Adafruit_INA219.h>
@@ -52,6 +57,8 @@ static_assert(RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 0,
 //  HARDWARE PIN & BUS CONFIGURATION (Derived from hardware_reference)
 // ============================================================================
 #define RELAY_PIN        5      // Assigned D5 (active LOW in bench wiring) — KEPT DISABLED (INPUT)
+#define RELAY_ON_LEVEL   LOW
+#define RELAY_OFF_LEVEL  HIGH
 #define TEMP_PIN         2      // DS18B20 OneWire pin D2
 
 #define INA_PRIMARY_ADDR 0x40   // INA219 on Wire (A4/A5)
@@ -81,6 +88,10 @@ constexpr unsigned long kWifiRetryMinMs = 5000UL;
 constexpr unsigned long kWifiRetryMaxMs = 30000UL;
 constexpr unsigned long kHealthWakeTimeoutMs = 65000UL;
 constexpr unsigned long kTelemetryTimeoutMs = 15000UL;
+constexpr unsigned long kMotorInrushBlankMs = 600UL;
+constexpr unsigned long kNetworkWatchdogOffMs = 60000UL;
+constexpr float kLocalOvercurrentTripA = 0.35f;
+constexpr float kLocalOvertempTripC = 45.0f;
 constexpr uint8_t kMaxTxRetries = 3;
 constexpr size_t kVibSamples = 24;
 
@@ -135,6 +146,12 @@ unsigned long g_nextRetryMs = 0;
 
 char g_lastHandledCmdId[48] = {0};
 char g_lastDryRunState[8] = "NONE";
+
+bool g_physicalRelayEngaged = false;
+bool g_localSafetyTrip = false;
+unsigned long g_physicalOnAtMs = 0;
+unsigned long g_lastCloudOkMs = 0;
+uint8_t g_overcurrentConsecCount = 0;
 
 unsigned long g_lastReadMs = 0;
 unsigned long g_lastOledMs = 0;
@@ -811,16 +828,24 @@ long extractJsonLongField(const String& json, int startFrom, const char* key, lo
   return strtol(json.c_str() + p, nullptr, 10);
 }
 
-int sendHttpsDryRunAck(const char* commandId, const char* requestedState) {
+int sendHttpsDryRunAck(const char* commandId, const char* requestedState, bool physicalActuated = false, const char* customStatus = "acknowledged", const char* customNote = nullptr) {
   String ackJson = "{";
   ackJson += "\"command_id\":\""; ackJson += commandId; ackJson += "\",";
-  ackJson += "\"status\":\"acknowledged\",";
-  ackJson += "\"dry_run\":true,";
+  ackJson += "\"status\":\""; ackJson += customStatus; ackJson += "\",";
+  ackJson += "\"dry_run\":"; ackJson += (physicalActuated ? "false" : "true"); ackJson += ",";
+  ackJson += "\"physical_actuation\":"; ackJson += (physicalActuated ? "true" : "false"); ackJson += ",";
   ackJson += "\"physical_relay_state\":\"UNKNOWN\",";
-  ackJson += "\"note\":\"Dry-run ACK by UNO R4 WiFi (requested ";
-  ackJson += requestedState;
-  ackJson += "); D5 physical actuation disabled.\"";
-  ackJson += "}";
+  ackJson += "\"note\":\"";
+  if (customNote != nullptr) {
+    ackJson += customNote;
+  } else {
+    ackJson += (physicalActuated
+                    ? "Physical GPIO command applied (requested "
+                    : "Dry-run ACK by UNO R4 WiFi (requested ");
+    ackJson += requestedState;
+    ackJson += physicalActuated ? "); contact sense UNKNOWN." : "); D5 physical actuation disabled.";
+  }
+  ackJson += "\"}";
 
   g_sslClient.stop();
   if (!g_sslClient.connect(kBackendHost, kBackendPort)) {
@@ -849,6 +874,85 @@ int sendHttpsDryRunAck(const char* commandId, const char* requestedState) {
   return code;
 }
 
+void initRelaySafeOff() {
+#if (RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 1) && (RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF == 1)
+  // Pre-load OFF level before setting OUTPUT to prevent active-LOW boot click.
+  digitalWrite(RELAY_PIN, RELAY_OFF_LEVEL);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, RELAY_OFF_LEVEL);
+#else
+  pinMode(RELAY_PIN, INPUT);
+#endif
+  g_physicalRelayEngaged = false;
+}
+
+bool setPhysicalRelaySafe(bool turnOn, const char* reason) {
+#if (RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 1) && (RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF == 1)
+  if (!turnOn) {
+    digitalWrite(RELAY_PIN, RELAY_OFF_LEVEL);
+    g_physicalRelayEngaged = false;
+    g_overcurrentConsecCount = 0;
+    Serial.print("[RELAY] Physical OFF: ");
+    Serial.println(reason);
+    return true;
+  }
+  if (g_localSafetyTrip) {
+    digitalWrite(RELAY_PIN, RELAY_OFF_LEVEL);
+    g_physicalRelayEngaged = false;
+    Serial.println("[RELAY] Refused ON: LOCAL_SAFETY_TRIP latched (send OFF first to clear).");
+    return false;
+  }
+  digitalWrite(RELAY_PIN, RELAY_ON_LEVEL);
+  g_physicalRelayEngaged = true;
+  g_physicalOnAtMs = millis();
+  g_overcurrentConsecCount = 0;
+  Serial.print("[RELAY] Physical ON: ");
+  Serial.println(reason);
+  return true;
+#else
+  (void)turnOn;
+  (void)reason;
+  pinMode(RELAY_PIN, INPUT);
+  g_physicalRelayEngaged = false;
+  return false;
+#endif
+}
+
+void enforceLocalSafetyAndWatchdog(unsigned long nowMs) {
+#if (RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 1) && (RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF == 1)
+  if (!g_physicalRelayEngaged) return;
+
+  // 1. Local sustained overcurrent cutoff (after startup inrush blanking)
+  if ((nowMs - g_physicalOnAtMs) >= kMotorInrushBlankMs && !isnan(g_currentA)) {
+    if (g_currentA > kLocalOvercurrentTripA) {
+      g_overcurrentConsecCount++;
+      if (g_overcurrentConsecCount >= 2) {
+        g_localSafetyTrip = true;
+        setPhysicalRelaySafe(false, "LOCAL OVERCURRENT CUTOFF");
+        return;
+      }
+    } else {
+      g_overcurrentConsecCount = 0;
+    }
+  }
+
+  // 2. Local overtemperature cutoff (cloud-independent)
+  if (!isnan(g_temperatureC) && g_temperatureC > kLocalOvertempTripC) {
+    g_localSafetyTrip = true;
+    setPhysicalRelaySafe(false, "LOCAL OVERTEMPERATURE CUTOFF");
+    return;
+  }
+
+  // 3. Network-loss watchdog: force fail-safe OFF if cloud unreachable > 60s
+  if (g_lastCloudOkMs > 0 && (nowMs - g_lastCloudOkMs) > kNetworkWatchdogOffMs) {
+    g_localSafetyTrip = true;
+    setPhysicalRelaySafe(false, "NETWORK WATCHDOG FAIL-SAFE OFF");
+  }
+#else
+  (void)nowMs;
+#endif
+}
+
 void processPendingDryRunCommand(const String& telemetryResp) {
 #if RETROGUARD_DRY_RUN_COMMAND_ENABLED == 1
   int marker = telemetryResp.indexOf("\"pending_command\":{");
@@ -864,7 +968,7 @@ void processPendingDryRunCommand(const String& telemetryResp) {
 
   long expiresIn = extractJsonLongField(telemetryResp, marker, "expires_in_seconds", 1);
   if (expiresIn <= 0) {
-    Serial.print("[DRY-RUN] Ignoring expired command ");
+    Serial.print("[CMD] Ignoring expired command ");
     Serial.println(cmdId);
     return;
   }
@@ -872,8 +976,37 @@ void processPendingDryRunCommand(const String& telemetryResp) {
   if (strcmp(cmdId, g_lastHandledCmdId) == 0) {
     return; // Prevent duplicate ACK on repeated delivery
   }
+
+  if (strcmp(mode, "physical") == 0) {
+#if (RETROGUARD_PHYSICAL_RELAY_CONTROL_ENABLED == 1) && (RETROGUARD_INSTRUCTOR_SAFETY_SIGNED_OFF == 1)
+    bool wantOn = (strcmp(desired, "ON") == 0);
+    if (!wantOn) {
+      g_localSafetyTrip = false; // Safe OFF / Emergency Stop clears trip latch
+    }
+    bool applied = setPhysicalRelaySafe(wantOn, wantOn ? "Authenticated cloud ON" : "Authenticated cloud OFF");
+    int ackCode = sendHttpsDryRunAck(
+        cmdId,
+        desired,
+        applied,
+        applied ? "acknowledged" : "rejected",
+        applied ? "Physical D5 applied by UNO R4 WiFi (contact sense UNKNOWN)."
+                : "Rejected ON: local safety trip latched.");
+    if (ackCode == 200 || ackCode == 409) {
+      strncpy(g_lastHandledCmdId, cmdId, sizeof(g_lastHandledCmdId) - 1);
+      g_lastHandledCmdId[sizeof(g_lastHandledCmdId) - 1] = '\0';
+    }
+    return;
+#else
+    Serial.println("[SAFETY] Refused physical command while D5 safety lock is active.");
+    (void)sendHttpsDryRunAck(cmdId, desired, false, "rejected", "Rejected by firmware: D5 safety lock active.");
+    strncpy(g_lastHandledCmdId, cmdId, sizeof(g_lastHandledCmdId) - 1);
+    g_lastHandledCmdId[sizeof(g_lastHandledCmdId) - 1] = '\0';
+    return;
+#endif
+  }
+
   if (strcmp(mode, "dry_run") != 0) {
-    Serial.println("[DRY-RUN] Refused non-dry_run command while D5 safety lock is active.");
+    Serial.println("[DRY-RUN] Refused unknown command_mode while D5 safety lock is active.");
     return;
   }
 
@@ -967,8 +1100,8 @@ void setup() {
   unsigned long waitSerial = millis();
   while (!Serial && (millis() - waitSerial) < 2500UL) delay(10);
 
-  // Explicit safety: NEVER actuate physical relay on D5
-  pinMode(RELAY_PIN, INPUT);
+  // Explicit safety: keep D5 locked OFF / high-Z until dual compile flags are unlocked
+  initRelaySafeOff();
 
   Serial.println();
   Serial.println("============================================================");
@@ -1037,6 +1170,7 @@ void loop() {
     readINA219();
     readMPU6050();
     readDS18B20();
+    enforceLocalSafetyAndWatchdog(now);
 
     char isoPreview[28] = "UNSYNCED_RTC_LOCAL_ONLY";
     if (g_rtcSynced) {
@@ -1065,6 +1199,7 @@ void loop() {
         int code = sendHttpsTelemetry(g_pendingJson, respBody);
         g_lastCloudHttp = code;
         if (code == 201 || code == 200 || code == 409) {
+          g_lastCloudOkMs = now;
           Serial.print("[CLOUD] Retry accepted sample ");
           Serial.print(g_pendingSampleId);
           Serial.print(" -> HTTP ");
@@ -1108,6 +1243,7 @@ void loop() {
         g_lastCloudHttp = code;
 
         if (code == 201 || code == 200 || code == 409) {
+          g_lastCloudOkMs = now;
           Serial.print("[CLOUD] OK ");
           Serial.print(g_pendingSampleId);
           Serial.print(" -> HTTP ");
