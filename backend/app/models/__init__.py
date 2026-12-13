@@ -3,6 +3,7 @@
 from app.models.device import (
     Device,
     DeviceStatusHistory,
+    HardwareRelayCommand,
     SimulatorCommandHistory,
     SimulatorState,
     ensure_utc,
@@ -26,6 +27,7 @@ __all__ = [
     "Device",
     "DeviceStatusHistory",
     "EnergyRecord",
+    "HardwareRelayCommand",
     "SensorReading",
     "SimulatorCommandHistory",
     "SimulatorState",

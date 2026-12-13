@@ -8,6 +8,7 @@ import type {
   DeviceInfo,
   DeviceStatusResponse,
   EnergySummary,
+  HardwareRelayCommand,
   HealthAnalysis,
   HistoryResponse,
   LatestTelemetryResponse,
@@ -396,4 +397,38 @@ export const retroApi = {
       true,
       true
     ),
+
+  enqueueHardwareDryRun: (
+    deviceId: string,
+    desiredState: "ON" | "OFF",
+    clientRequestId?: string,
+    ttlSeconds = 20
+  ) =>
+    requestJson<{
+      status: string;
+      deduplicated: boolean;
+      physical_relay_control_enabled: boolean;
+      command: HardwareRelayCommand;
+    }>(
+      `/api/v1/devices/${encodeURIComponent(deviceId)}/relay/dry-run`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          desired_state: desiredState,
+          ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+          ttl_seconds: ttlSeconds,
+        }),
+      },
+      true,
+      true
+    ),
+
+  getHardwareRelayCommands: (deviceId: string, limit = 20, signal?: AbortSignal) =>
+    requestJson<{
+      device_id: string;
+      physical_relay_control_enabled: boolean;
+      latest_command: HardwareRelayCommand | null;
+      commands: HardwareRelayCommand[];
+      count: number;
+    }>(`/api/v1/devices/${encodeURIComponent(deviceId)}/relay/commands?limit=${limit}`, { signal }),
 };

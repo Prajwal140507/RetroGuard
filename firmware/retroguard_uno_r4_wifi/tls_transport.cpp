@@ -45,18 +45,36 @@ int pingBackendHealth(const char* healthPath) {
     return -1;
   }
 
-  s_httpClient->stop();
-  int err = s_httpClient->get(healthPath);
-  if (err != 0) {
-    Serial.print("[HTTPS] Health ping socket/TLS error: ");
-    Serial.println(err);
+  // Tolerate Render Free tier cold start (observed >45s on initial wake, 16.9s on follow-up)
+  s_httpClient->setHttpResponseTimeout(RETROGUARD_WAKE_TIMEOUT_MS);
+  int status = -1;
+  for (int attempt = 1; attempt <= 2; ++attempt) {
     s_httpClient->stop();
-    return err;
+    int err = s_httpClient->get(healthPath);
+    if (err == 0) {
+      status = s_httpClient->responseStatusCode();
+      (void)s_httpClient->responseBody();
+      s_httpClient->stop();
+      if (status == 200) {
+        break;
+      }
+      Serial.print("[HTTPS] Health ping attempt ");
+      Serial.print(attempt);
+      Serial.print(" returned HTTP ");
+      Serial.println(status);
+    } else {
+      Serial.print("[HTTPS] Health ping socket/TLS error (attempt ");
+      Serial.print(attempt);
+      Serial.print("): ");
+      Serial.println(err);
+      s_httpClient->stop();
+      status = err;
+    }
+    if (attempt == 1) {
+      delay(1500);
+    }
   }
-
-  int status = s_httpClient->responseStatusCode();
-  (void)s_httpClient->responseBody();
-  s_httpClient->stop();
+  s_httpClient->setHttpResponseTimeout(RETROGUARD_HTTP_TIMEOUT_MS);
 
   Serial.print("[HTTPS] Backend health status: HTTP ");
   Serial.println(status);

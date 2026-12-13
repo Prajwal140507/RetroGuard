@@ -22,6 +22,8 @@ import type {
   BackendHealth,
   DeviceStatusResponse,
   EnergySummary,
+  HardwareDryRunUiState,
+  HardwareRelayCommand,
   HealthAnalysis,
   HistoryResponse,
   LatestTelemetryResponse,
@@ -67,6 +69,8 @@ export interface RetroGuardStore {
   simulatorState: SimulatorState | null;
   supportedScenarios: string[];
   simulatorCommands: SimulatorCommand[];
+  hardwareRelayCommands: HardwareRelayCommand[];
+  latestHardwareRelayCommand: HardwareRelayCommand | null;
   commLogs: ApiCommLogEntry[];
 
   browserAlertsEnabled: boolean;
@@ -83,6 +87,8 @@ export interface RetroGuardStore {
 
   relayCommandState: RelayCommandState;
   setSimulatorRelay: (target: "ON" | "OFF") => Promise<boolean>;
+  hardwareDryRunState: HardwareDryRunUiState;
+  sendHardwareDryRunRelay: (target: "ON" | "OFF") => Promise<boolean>;
 
   refreshNow: () => Promise<void>;
 }
@@ -121,6 +127,8 @@ export function useRetroGuardData(): RetroGuardStore {
   const [simulatorState, setSimulatorState] = useState<SimulatorState | null>(null);
   const [supportedScenarios, setSupportedScenarios] = useState<string[]>([]);
   const [simulatorCommands, setSimulatorCommands] = useState<SimulatorCommand[]>([]);
+  const [hardwareRelayCommands, setHardwareRelayCommands] = useState<HardwareRelayCommand[]>([]);
+  const [latestHardwareRelayCommand, setLatestHardwareRelayCommand] = useState<HardwareRelayCommand | null>(null);
   const [commLogs, setCommLogs] = useState<ApiCommLogEntry[]>([]);
 
   const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState<boolean>(
@@ -140,6 +148,7 @@ export function useRetroGuardData(): RetroGuardStore {
   const inFlightRef = useRef(false);
   const liveInFlightRef = useRef(false);
   const relayInFlightRef = useRef(false);
+  const hwDryRunInFlightRef = useRef(false);
   const lastSampleIdRef = useRef<string | null>(null);
   const lastAnalyticsFetchMsRef = useRef<number>(0);
 
@@ -147,6 +156,14 @@ export function useRetroGuardData(): RetroGuardStore {
     status: "idle",
     targetRelay: null,
     confirmedRelay: "UNKNOWN",
+    tone: null,
+    message: null,
+    lastLatencyMs: null,
+  });
+
+  const [hardwareDryRunState, setHardwareDryRunState] = useState<HardwareDryRunUiState>({
+    status: "idle",
+    targetState: null,
     tone: null,
     message: null,
     lastLatencyMs: null,
@@ -197,12 +214,21 @@ export function useRetroGuardData(): RetroGuardStore {
     setSettings(null);
     setSimulatorState(null);
     setSimulatorCommands([]);
+    setHardwareRelayCommands([]);
+    setLatestHardwareRelayCommand(null);
     lastSampleIdRef.current = null;
     lastAnalyticsFetchMsRef.current = 0;
     setRelayCommandState({
       status: "idle",
       targetRelay: null,
       confirmedRelay: "UNKNOWN",
+      tone: null,
+      message: null,
+      lastLatencyMs: null,
+    });
+    setHardwareDryRunState({
+      status: "idle",
+      targetState: null,
       tone: null,
       message: null,
       lastLatencyMs: null,
@@ -230,12 +256,21 @@ export function useRetroGuardData(): RetroGuardStore {
       setSettings(null);
       setSimulatorState(null);
       setSimulatorCommands([]);
+      setHardwareRelayCommands([]);
+      setLatestHardwareRelayCommand(null);
       lastSampleIdRef.current = null;
       lastAnalyticsFetchMsRef.current = 0;
       setRelayCommandState({
         status: "idle",
         targetRelay: null,
         confirmedRelay: "UNKNOWN",
+        tone: null,
+        message: null,
+        lastLatencyMs: null,
+      });
+      setHardwareDryRunState({
+        status: "idle",
+        targetState: null,
         tone: null,
         message: null,
         lastLatencyMs: null,
@@ -270,6 +305,9 @@ export function useRetroGuardData(): RetroGuardStore {
     if (snap.simulator !== undefined) {
       setSimulatorState(snap.simulator);
     }
+    if (snap.hardware_relay_command !== undefined) {
+      setLatestHardwareRelayCommand(snap.hardware_relay_command);
+    }
     setUnackActiveAlerts(snap.unacknowledged_active_count);
     const confirmed = snap.device.last_relay_status ?? "UNKNOWN";
     setRelayCommandState((prev) =>
@@ -301,6 +339,7 @@ export function useRetroGuardData(): RetroGuardStore {
         settingsRes,
         simStateRes,
         simCmdsRes,
+        hwCmdsRes,
       ] = await Promise.all([
         retroApi.getHealth(signal),
         retroApi.getDeviceStatus(deviceId, signal),
@@ -316,6 +355,15 @@ export function useRetroGuardData(): RetroGuardStore {
         isSimMode
           ? retroApi.getSimulatorCommands(deviceId, signal)
           : Promise.resolve({ commands: [] as SimulatorCommand[], count: 0 }),
+        !isSimMode
+          ? retroApi.getHardwareRelayCommands(deviceId, 20, signal).catch(() => ({
+              latest_command: null as HardwareRelayCommand | null,
+              commands: [] as HardwareRelayCommand[],
+            }))
+          : Promise.resolve({
+              latest_command: null as HardwareRelayCommand | null,
+              commands: [] as HardwareRelayCommand[],
+            }),
       ]);
 
       if (signal.aborted) return;
@@ -335,10 +383,14 @@ export function useRetroGuardData(): RetroGuardStore {
         setSimulatorState(simStateRes.simulator);
         setSupportedScenarios(simStateRes.supported_scenarios);
         setSimulatorCommands(simCmdsRes.commands);
+        setHardwareRelayCommands([]);
+        setLatestHardwareRelayCommand(null);
       } else {
         setSimulatorState(null);
         setSupportedScenarios([]);
         setSimulatorCommands([]);
+        setHardwareRelayCommands(hwCmdsRes.commands);
+        setLatestHardwareRelayCommand(hwCmdsRes.latest_command);
       }
 
       if (
@@ -723,6 +775,140 @@ export function useRetroGuardData(): RetroGuardStore {
     ]
   );
 
+  const sendHardwareDryRunRelay = useCallback(
+    async (target: "ON" | "OFF"): Promise<boolean> => {
+      if (operatingMode !== "hardware") {
+        setHardwareDryRunState({
+          status: "error",
+          targetState: null,
+          tone: "error",
+          message: "Dry-run hardware commands are only available in Hardware Mode.",
+          lastLatencyMs: null,
+        });
+        return false;
+      }
+
+      if (hwDryRunInFlightRef.current) {
+        return false;
+      }
+
+      if (!authRef.current) {
+        pendingActionRef.current = async () => {
+          await sendHardwareDryRunRelay(target);
+        };
+        setAuthModalOpen(true);
+        return false;
+      }
+
+      const startedAt = performance.now();
+      const clientRequestId = `ui-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+      hwDryRunInFlightRef.current = true;
+      setHardwareDryRunState({
+        status: "sending",
+        targetState: target,
+        tone: "info",
+        message: `Queuing non-actuating Dry-Run ${target} request...`,
+        lastLatencyMs: null,
+      });
+
+      try {
+        const res = await retroApi.enqueueHardwareDryRun(deviceId, target, clientRequestId, 20);
+        const queuedCmd = res.command;
+        setLatestHardwareRelayCommand(queuedCmd);
+        setHardwareRelayCommands((prev) => [queuedCmd, ...prev.filter((c) => c.command_id !== queuedCmd.command_id)].slice(0, 20));
+
+        const backendMs = Math.round(performance.now() - startedAt);
+        setHardwareDryRunState({
+          status: "awaiting_ack",
+          targetState: target,
+          tone: "info",
+          message: `Dry-Run ${target} queued (${backendMs} ms, ID ${queuedCmd.command_id}). Awaiting Arduino delivery & ACK (D5 disabled)...`,
+          lastLatencyMs: backendMs,
+        });
+
+        const effectiveSource = sourceFilter === "all" ? operatingMode : sourceFilter;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await new Promise((r) => window.setTimeout(r, attempt === 0 ? 900 : 1200));
+          try {
+            const snap = await retroApi.getLiveSnapshot(deviceId, effectiveSource);
+            applyLiveSnapshot(snap);
+            const tracked = snap.hardware_relay_command;
+            if (tracked && tracked.command_id === queuedCmd.command_id) {
+              if (tracked.status === "acknowledged") {
+                const totalMs = Math.round(performance.now() - startedAt);
+                setHardwareDryRunState({
+                  status: "idle",
+                  targetState: null,
+                  tone: "success",
+                  message: `Arduino acknowledged Dry-Run ${target} in ${totalMs} ms (Physical actuation: DISABLED, Confirmed state: ${tracked.physical_confirmed_state}).`,
+                  lastLatencyMs: totalMs,
+                });
+                void refreshAnalytics();
+                return true;
+              }
+              if (tracked.status === "expired" || tracked.status === "rejected" || tracked.status === "superseded") {
+                const totalMs = Math.round(performance.now() - startedAt);
+                setHardwareDryRunState({
+                  status: "idle",
+                  targetState: null,
+                  tone: "error",
+                  message: `Dry-Run ${target} ended as '${tracked.status}': ${tracked.ack_note}`,
+                  lastLatencyMs: totalMs,
+                });
+                void refreshAnalytics();
+                return false;
+              }
+            }
+          } catch {
+            // Continue bounded poll
+          }
+        }
+
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        setHardwareDryRunState({
+          status: "idle",
+          targetState: null,
+          tone: "info",
+          message: `Dry-Run ${target} queued (${queuedCmd.command_id}); awaiting UNO R4 WiFi telemetry cycle or upload of dry-run receiver firmware.`,
+          lastLatencyMs: elapsedMs,
+        });
+        void refreshAnalytics();
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          authRef.current = false;
+          setStoredOperatorSession(null, null);
+          setOperatorAuthenticated(false);
+          setOperatorUsername(null);
+          setSessionExpiredNotice(true);
+          pendingActionRef.current = async () => {
+            await sendHardwareDryRunRelay(target);
+          };
+          setHardwareDryRunState({
+            status: "idle",
+            targetState: null,
+            tone: null,
+            message: null,
+            lastLatencyMs: null,
+          });
+          setAuthModalOpen(true);
+          return false;
+        }
+        setHardwareDryRunState({
+          status: "error",
+          targetState: null,
+          tone: "error",
+          message: err instanceof Error ? err.message : "Failed to queue dry-run relay command.",
+          lastLatencyMs: Math.round(performance.now() - startedAt),
+        });
+        return false;
+      } finally {
+        hwDryRunInFlightRef.current = false;
+      }
+    },
+    [operatingMode, deviceId, sourceFilter, applyLiveSnapshot, refreshAnalytics]
+  );
+
   return {
     deviceId,
     setDeviceId,
@@ -754,6 +940,8 @@ export function useRetroGuardData(): RetroGuardStore {
     simulatorState,
     supportedScenarios,
     simulatorCommands,
+    hardwareRelayCommands,
+    latestHardwareRelayCommand,
     commLogs,
     browserAlertsEnabled,
     requestBrowserNotifications,
@@ -767,6 +955,8 @@ export function useRetroGuardData(): RetroGuardStore {
     runProtectedAction,
     relayCommandState,
     setSimulatorRelay,
+    hardwareDryRunState,
+    sendHardwareDryRunRelay,
     refreshNow,
   };
 }

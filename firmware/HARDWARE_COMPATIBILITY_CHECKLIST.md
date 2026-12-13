@@ -1,19 +1,21 @@
 # RetroGuard — Arduino UNO R4 WiFi Hardware Compatibility Checklist
 
-> **Phase 9A Status:** The confirmed microcontroller is **Arduino UNO R4 WiFi** (Renesas RA4M1 + ESP32-S3 Wi-Fi co-processor). Physical hardware is currently with the hardware teammate and **has not been wired or electrically verified yet**. Do **NOT** connect power or generate final wiring diagrams until every missing specification below is confirmed under instructor supervision.
+> **Phase 9B / 9C Status:** Standalone Wi-Fi + TLS HTTPS connectivity passed on the physical **Arduino UNO R4 WiFi** (`COM7`, 2.4 GHz WPA3-Personal, `HTTP 200 OK` from Render backend). Code-derived pin/bus assignments from `hardware_reference/` are documented below, **while individual sensors remain unvalidated** until each Phase 9C read-only diagnostic passes. Physical relay/motor actuation must remain **disabled**.
 
 ---
 
-## 1. Confirmed Microcontroller Profile
+## 1. Confirmed Microcontroller & Code-Derived Pin Profile
 
-| Parameter | Arduino UNO R4 WiFi Specification | RetroGuard Impact |
+| Parameter | Arduino UNO R4 WiFi Configuration | Verification Status |
 | --- | --- | --- |
-| Primary MCU | Renesas RA4M1 (Arm Cortex-M4, 5 V GPIO) | `RTC` hardware clock keeps UTC epoch offline once NTP synced |
-| Wi-Fi Co-Processor | Espressif ESP32-S3 via `WiFiS3` & `WiFiSSLClient` | Direct HTTPS (`443`) telemetry to `retroguard-backend.onrender.com`; **no laptop bridge needed** |
-| Built-in Root CA Store | `cacrt_all.pem` embedded in ESP32-S3 firmware | Includes **Google Trust Services (GTS Root)** matching Render's TLS chain; run Arduino IDE `Tools > Firmware Updater` before deployment |
-| I2C Bus 0 (`Wire`) | Pins `A4` (SDA) / `A5` (SCL) — **5 V logic** | Only connect 5 V-tolerant modules or modules with onboard level shifters |
-| I2C Bus 1 (`Wire1`) | Onboard Qwiic / STEMMA QT connector — **strictly 3.3 V** | Ideal for 3.3 V Qwiic sensors; must explicitly pass `&Wire1` to sensor `.begin()` calls |
-| Excluded Sensors | **No PIR sensors** | RetroGuard monitors electrical/thermal/mechanical appliance health, not room occupancy |
+| Primary MCU & Radio | Renesas RA4M1 + ESP32-S3 (`WiFiS3`, `WiFiSSLClient`) | **Verified on COM7** (`HTTP 200` to `retroguard-backend.onrender.com`) |
+| INA219 (Voltage / Current) | I2C Bus 0 `Wire` (`A4`/`A5`), default `0x40` | Observed `5.92 V` / `41.60 mA` (ON) & `~6.00 V` / `0–0.20 mA` (low current); needs standalone verification |
+| SSD1306 OLED (`128×64`) | I2C Bus 0 `Wire` (`A4`/`A5`), address `0x3C` | Needs standalone verification |
+| MPU6050 (Vibration) | I2C Bus 1 `Wire1` (Qwiic 3.3 V), address `0x68` | **Unresolved issue:** observed `0.000 g` on X/Y/Z; requires `02_mpu6050_wire1_test` diagnosis |
+| DS18B20 (Temperature) | Digital pin `D2` (`OneWire` + `DallasTemperature`) | **Unresolved issue:** intermittent error (`-127`); observed `26.1 °C` when working; check 4.7 kΩ pull-up |
+| Relay Module | Assigned `D5`, Active-LOW (`LOW` = ON) | **MUST remain unactuated / disabled** during Phase 9C diagnostics and monitoring firmware |
+| Power System | Regulated low-voltage DC bench (~`6 V DC` bus via buck converters) | Never connect to AC mains; keep under instructor supervision |
+| Excluded Sensors | **No PIR sensors** | RetroGuard monitors electrical/thermal/mechanical health only |
 
 ---
 

@@ -1,0 +1,185 @@
+#include <Wire.h>
+#include <Adafruit_INA219.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// ======================================
+// RETROGUARD
+// INA219 + OLED DIAGNOSTIC
+// Arduino UNO R4 WiFi
+// ======================================
+
+// OLED CONFIGURATION
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+#define OLED_ADDRESS 0x3C
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  OLED_RESET
+);
+
+// INA219
+Adafruit_INA219 ina219;
+
+// Sensor status
+bool inaStatus = false;
+bool oledStatus = false;
+
+// Readings
+float busVoltage = 0;
+float shuntVoltage = 0;
+float current_mA = 0;
+float power_mW = 0;
+
+// ======================================
+// SETUP
+// ======================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  Wire.begin();
+
+  // OLED INITIALIZATION
+  oledStatus = display.begin(
+    SSD1306_SWITCHCAPVCC,
+    OLED_ADDRESS
+  );
+
+  if (oledStatus) {
+
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+
+    display.setCursor(0, 10);
+    display.println("RETROGUARD");
+
+    display.setCursor(0, 30);
+    display.println("Initializing...");
+
+    display.display();
+
+  }
+
+  // INA219 INITIALIZATION
+  inaStatus = ina219.begin(&Wire);
+
+  delay(1000);
+
+  if (!inaStatus) {
+
+    Serial.println("INA219 NOT DETECTED!");
+
+  } else {
+
+    Serial.println("INA219 CONNECTED!");
+  }
+}
+
+// ======================================
+// OLED DISPLAY FUNCTION
+// ======================================
+
+void updateOLED() {
+
+  if (!oledStatus) return;
+
+  display.clearDisplay();
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  // Heading
+  display.setCursor(0, 0);
+  display.println("RETROGUARD - CURRENT");
+
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
+
+  if (!inaStatus) {
+
+    display.setCursor(0, 25);
+    display.println("INA219 ERROR!");
+
+    display.setCursor(0, 40);
+    display.println("Check I2C wiring");
+
+    display.display();
+    return;
+  }
+
+  // Bus Voltage
+  display.setCursor(0, 14);
+  display.print("Voltage: ");
+  display.print(busVoltage, 2);
+  display.println(" V");
+
+  // Shunt Voltage
+  display.setCursor(0, 25);
+  display.print("Shunt: ");
+  display.print(shuntVoltage, 3);
+  display.println(" mV");
+
+  // Current
+  display.setCursor(0, 36);
+  display.print("Current: ");
+  display.print(current_mA, 2);
+  display.println(" mA");
+
+  // Power
+  display.setCursor(0, 47);
+  display.print("Power: ");
+  display.print(power_mW, 2);
+  display.println(" mW");
+
+  // Status
+  display.setCursor(0, 57);
+
+  if (current_mA > 1.0) {
+    display.print("Motor: CURRENT FLOW");
+  } else {
+    display.print("Motor: LOW CURRENT");
+  }
+
+  display.display();
+}
+
+// ======================================
+// MAIN LOOP
+// ======================================
+
+void loop() {
+
+  if (inaStatus) {
+
+    busVoltage = ina219.getBusVoltage_V();
+
+    shuntVoltage = ina219.getShuntVoltage_mV();
+
+    current_mA = ina219.getCurrent_mA();
+
+    power_mW = ina219.getPower_mW();
+
+  }
+
+  updateOLED();
+
+  // Optional Serial output
+  Serial.print("Voltage: ");
+  Serial.print(busVoltage, 3);
+
+  Serial.print(" V | Current: ");
+  Serial.print(current_mA, 3);
+
+  Serial.print(" mA | Shunt: ");
+  Serial.print(shuntVoltage, 4);
+
+  Serial.println(" mV");
+
+  delay(1000);
+}

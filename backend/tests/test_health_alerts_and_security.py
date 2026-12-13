@@ -462,6 +462,228 @@ def test_hardware_unpowered_and_6v_profile_analytics(client, device_headers, ope
     assert demo_after["thresholds"]["idle_current_threshold_a"] == 0.05
 
 
+def test_hardware_offline_alert_generation_and_auto_resolution(client, device_headers, operator_headers):
+    """Verify device_offline alert triggers when stale and auto-resolves when 6V IDLE telemetry resumes."""
+    stale_ts = datetime.now(timezone.utc) - timedelta(seconds=60)
+    res_old = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-offline-old-1",
+            "source": "hardware",
+            "timestamp": _iso(stale_ts),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 26.8,
+            "vibration": 0.003,
+            "relay_status": "UNKNOWN",
+        },
+    )
+    assert res_old.status_code == 201
+
+    # Querying device status/snapshot past offline_timeout_seconds triggers offline state + alert
+    status_off = client.get("/api/v1/devices/retroguard-hw-001/status", headers=operator_headers).get_json()
+    assert status_off["is_online"] is False
+
+    active_alerts = client.get(
+        "/api/v1/alerts?device_id=retroguard-hw-001&source=hardware&status=active",
+        headers=operator_headers,
+    ).get_json()["alerts"]
+    offline_active = [a for a in active_alerts if a["alert_type"] == "device_offline"]
+    assert len(offline_active) == 1
+    assert offline_active[0]["severity"] == "critical"
+
+    # Fresh 6.00 V IDLE hardware telemetry arrives after reconnect -> auto-resolves device_offline alert
+    now = datetime.now(timezone.utc)
+    res_rec = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-reconn-idle-1",
+            "source": "hardware",
+            "timestamp": _iso(now),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 26.8,
+            "vibration": 0.003,
+            "relay_status": "UNKNOWN",
+        },
+    )
+    assert res_rec.status_code == 201
+    assert res_rec.get_json()["reading"]["operating_status"] == "IDLE"
+
+    status_on = client.get("/api/v1/devices/retroguard-hw-001/status", headers=operator_headers).get_json()
+    assert status_on["is_online"] is True
+
+    active_after = client.get(
+        "/api/v1/alerts?device_id=retroguard-hw-001&source=hardware&status=active",
+        headers=operator_headers,
+    ).get_json()["alerts"]
+    assert not any(a["alert_type"] == "device_offline" for a in active_after)
+
+    resolved_after = client.get(
+        "/api/v1/alerts?device_id=retroguard-hw-001&source=hardware&status=resolved",
+        headers=operator_headers,
+    ).get_json()["alerts"]
+    offline_resolved = [a for a in resolved_after if a["alert_type"] == "device_offline"]
+    assert len(offline_resolved) == 1
+    assert offline_resolved[0]["resolved_at"] is not None
+
+
+def test_hardware_dry_run_command_flow_security_and_isolation(app, client, device_headers, operator_headers):
+    """Verify dry-run auth, Demo isolation, dedup, telemetry delivery, ACK separation, and TTL expiry."""
+    # Physical relay lock stays enforced (403)
+    assert (
+        client.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers=operator_headers,
+            json={"relay_status": "ON"},
+        ).status_code
+        == 403
+    )
+
+    # Unauthenticated dry-run fails with 401
+    assert (
+        client.post(
+            "/api/v1/devices/retroguard-hw-001/relay/dry-run",
+            json={"desired_state": "ON"},
+        ).status_code
+        == 401
+    )
+
+    # Demo simulator device rejected from hardware dry-run commands (403)
+    iso_res = client.post(
+        "/api/v1/devices/retroguard-demo-001/relay/dry-run",
+        headers=operator_headers,
+        json={"desired_state": "ON"},
+    )
+    assert iso_res.status_code == 403
+    assert iso_res.get_json()["error"] == "SIMULATOR_HARDWARE_ISOLATION"
+
+    # Enqueue Dry-Run ON command for retroguard-hw-001
+    q_res = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/dry-run",
+        headers=operator_headers,
+        json={"desired_state": "ON", "client_request_id": "req-dry-1", "ttl_seconds": 20},
+    )
+    assert q_res.status_code == 202
+    cmd_on = q_res.get_json()["command"]
+    assert cmd_on["command_mode"] == "dry_run"
+    assert cmd_on["physical_actuation"] is False
+    assert cmd_on["physical_confirmed_state"] == "UNKNOWN"
+    assert cmd_on["status"] == "requested"
+
+    # Duplicate request / identical active state returns deduplicated 200 without creating a second command
+    dup_res = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/dry-run",
+        headers=operator_headers,
+        json={"desired_state": "ON", "client_request_id": "req-dry-1"},
+    )
+    assert dup_res.status_code == 200
+    assert dup_res.get_json()["deduplicated"] is True
+    assert dup_res.get_json()["command"]["command_id"] == cmd_on["command_id"]
+
+    # Superseding with OFF marks ON superseded and creates OFF requested
+    off_res = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/dry-run",
+        headers=operator_headers,
+        json={"desired_state": "OFF", "ttl_seconds": 20},
+    )
+    assert off_res.status_code == 202
+    cmd_off = off_res.get_json()["command"]
+    assert cmd_off["requested_state"] == "OFF"
+
+    # Hardware telemetry POST piggybacks pending_command and transitions status -> delivered
+    now = datetime.now(timezone.utc)
+    tel_res = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-dryrun-tel-1",
+            "source": "hardware",
+            "timestamp": _iso(now),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 26.8,
+            "vibration": 0.003,
+            "relay_status": "UNKNOWN",
+        },
+    )
+    assert tel_res.status_code == 201
+    tel_json = tel_res.get_json()
+    assert tel_json["physical_relay_control_enabled"] is False
+    assert tel_json["pending_command"]["command_id"] == cmd_off["command_id"]
+    assert tel_json["pending_command"]["command_mode"] == "dry_run"
+    assert tel_json["pending_command"]["physical_actuation"] is False
+
+    # ACK endpoint requires X-Device-Key (401 without device key)
+    assert (
+        client.post(
+            "/api/v1/devices/retroguard-hw-001/relay/ack",
+            headers=operator_headers,
+            json={"command_id": cmd_off["command_id"], "status": "acknowledged"},
+        ).status_code
+        == 401
+    )
+
+    # Device ACK completes dry-run while preserving physical_confirmed_state = UNKNOWN
+    ack_res = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/ack",
+        headers=device_headers,
+        json={
+            "command_id": cmd_off["command_id"],
+            "status": "acknowledged",
+            "dry_run": True,
+            "physical_relay_state": "OFF",
+            "note": "Dry-run ACK test",
+        },
+    )
+    assert ack_res.status_code == 200
+    acked_cmd = ack_res.get_json()["command"]
+    assert acked_cmd["status"] == "acknowledged"
+    assert acked_cmd["physical_actuation"] is False
+    assert acked_cmd["physical_confirmed_state"] == "UNKNOWN"
+
+    # Duplicate ACK is idempotent
+    dup_ack = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/ack",
+        headers=device_headers,
+        json={"command_id": cmd_off["command_id"], "status": "acknowledged"},
+    )
+    assert dup_ack.status_code == 200
+    assert dup_ack.get_json()["already_acknowledged"] is True
+
+    # Stale expired command cannot be ACKed (409 COMMAND_EXPIRED)
+    exp_q = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/dry-run",
+        headers=operator_headers,
+        json={"desired_state": "ON", "ttl_seconds": 10},
+    )
+    assert exp_q.status_code == 202
+    exp_cmd_id = exp_q.get_json()["command"]["command_id"]
+
+    with app.app_context():
+        from app.extensions import db
+        from app.models import HardwareRelayCommand
+
+        row = HardwareRelayCommand.query.filter_by(command_id=exp_cmd_id).first()
+        row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.session.commit()
+
+    stale_ack = client.post(
+        "/api/v1/devices/retroguard-hw-001/relay/ack",
+        headers=device_headers,
+        json={"command_id": exp_cmd_id, "status": "acknowledged"},
+    )
+    assert stale_ack.status_code == 409
+    assert stale_ack.get_json()["error"] == "COMMAND_EXPIRED"
+
+
+
+
 
 
 

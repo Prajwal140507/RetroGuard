@@ -26,7 +26,19 @@ from app.models import (
     ensure_utc,
 )
 from app.services.alert_service import check_and_record_device_offline
-from app.services.auth_service import require_device_auth, require_operator_auth, require_read_auth
+from app.services.auth_service import (
+    require_device_auth,
+    require_device_or_operator_read,
+    require_operator_auth,
+    require_read_auth,
+)
+from app.services.relay_command_service import (
+    acknowledge_hardware_relay_command,
+    checkout_pending_command_for_hardware,
+    enqueue_hardware_relay_dry_run,
+    is_hardware_device_id,
+    list_hardware_relay_commands,
+)
 from app.services.report_service import generate_pdf_report
 from app.services.telemetry_service import ingest_telemetry
 from app.validation.telemetry_schema import TelemetrySchemaError, parse_utc_timestamp
@@ -305,6 +317,11 @@ def get_device_live_snapshot(device_id: str):
     if source_filter:
         unack_q = unack_q.filter(Alert.source == source_filter)
 
+    hw_latest_cmd = None
+    if device.source_type == "hardware" and not device.is_demo and is_hardware_device_id(device_id):
+        cmd_body, _ = list_hardware_relay_commands(device_id, limit=1)
+        hw_latest_cmd = cmd_body.get("latest_command")
+
     return (
         jsonify(
             {
@@ -315,6 +332,7 @@ def get_device_live_snapshot(device_id: str):
                 "physical_relay_control_enabled": current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"],
                 "latest": latest_block,
                 "simulator": sim_block,
+                "hardware_relay_command": hw_latest_cmd,
                 "unacknowledged_active_count": unack_q.count(),
                 "server_time_utc": now_utc.isoformat(),
             }
@@ -640,3 +658,69 @@ def physical_relay_control_placeholder(device_id: str):
         ),
         403,
     )
+
+
+@telemetry_bp.post("/devices/<device_id>/relay/dry-run")
+@require_operator_auth
+def enqueue_hardware_relay_dry_run_route(device_id: str):
+    """Queue an authenticated non-actuating dry-run ON/OFF command for Hardware Mode."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "VALIDATION_ERROR", "message": "JSON object required."}), 400
+
+    from flask import g
+
+    resp, code = enqueue_hardware_relay_dry_run(
+        device_id=device_id,
+        desired_state=body.get("desired_state") or body.get("relay_status") or "",
+        requested_by=getattr(g, "current_operator", "operator"),
+        client_request_id=body.get("client_request_id"),
+        ttl_seconds=body.get("ttl_seconds", 20),
+    )
+    return jsonify(resp), code
+
+
+@telemetry_bp.get("/devices/<device_id>/relay/commands")
+@require_device_or_operator_read
+def list_hardware_relay_commands_route(device_id: str):
+    """List recent hardware relay commands (requested/delivered/acknowledged/expired)."""
+    limit = request.args.get("limit", 20)
+    resp, code = list_hardware_relay_commands(device_id, limit=limit)
+    return jsonify(resp), code
+
+
+@telemetry_bp.get("/devices/<device_id>/relay/command")
+@require_device_auth
+def fetch_pending_hardware_relay_command_route(device_id: str):
+    """Device-authenticated lightweight endpoint returning the active pending command if any."""
+    if not is_hardware_device_id(device_id):
+        return (
+            jsonify(
+                {
+                    "error": "SIMULATOR_HARDWARE_ISOLATION",
+                    "device_id": device_id,
+                    "message": "Simulator devices cannot poll hardware relay commands.",
+                }
+            ),
+            403,
+        )
+    pending = checkout_pending_command_for_hardware(device_id)
+    return (
+        jsonify(
+            {
+                "device_id": device_id,
+                "physical_relay_control_enabled": bool(current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"]),
+                "pending_command": pending,
+            }
+        ),
+        200,
+    )
+
+
+@telemetry_bp.post("/devices/<device_id>/relay/ack")
+@require_device_auth
+def acknowledge_hardware_relay_command_route(device_id: str):
+    """Receive device acknowledgement for a pending hardware relay command."""
+    body = request.get_json(silent=True)
+    resp, code = acknowledge_hardware_relay_command(device_id, body)
+    return jsonify(resp), code

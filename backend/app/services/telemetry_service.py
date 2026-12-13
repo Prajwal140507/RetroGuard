@@ -20,6 +20,7 @@ from app.models import (
     ensure_utc,
 )
 from app.services.alert_service import evaluate_alerts_for_reading
+from app.services.relay_command_service import checkout_pending_command_for_hardware
 from app.validation.telemetry_schema import (
     TelemetrySchemaError,
     validate_telemetry_payload,
@@ -335,6 +336,9 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
                 "target_mode": "simulator",
                 "updated_at": ensure_utc(sim_state.updated_at).isoformat(),
             }
+    elif validated.source == "hardware":
+        response_body["physical_relay_control_enabled"] = bool(current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"])
+        response_body["pending_command"] = checkout_pending_command_for_hardware(device.id)
 
     if validated.data_quality == "invalid":
         response_body["error"] = "INVALID_SENSOR_READING"

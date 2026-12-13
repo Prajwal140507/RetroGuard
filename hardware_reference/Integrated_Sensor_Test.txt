@@ -1,0 +1,597 @@
+#include <Wire.h>
+#include <Adafruit_INA219.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+// ============================================
+//              RETROGUARD
+//           ARDUINO UNO R4 WIFI
+// ============================================
+
+// RELAY CONFIGURATION
+#define RELAY_PIN 5
+#define RELAY_ON LOW
+#define RELAY_OFF HIGH
+
+// DS18B20
+#define TEMP_PIN 2
+
+// MPU6050
+#define MPU 0x68
+
+// MPU6050 connected to Qwiic I2C
+#define MPU_I2C Wire1
+
+// OLED
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+#define OLED_ADDRESS 0x3C
+
+// ============================================
+//              OBJECTS
+// ============================================
+
+Adafruit_INA219 ina219;
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH,
+  SCREEN_HEIGHT,
+  &Wire,
+  OLED_RESET
+);
+
+OneWire oneWire(TEMP_PIN);
+DallasTemperature tempSensor(&oneWire);
+
+// ============================================
+//              VARIABLES
+// ============================================
+
+// SENSOR STATUS
+bool inaStatus = false;
+bool mpuStatus = false;
+bool oledStatus = false;
+
+// MOTOR STATUS
+bool motorState = true;
+
+// MPU6050 RAW VALUES
+int16_t ax, ay, az;
+
+// MPU6050 ACCELERATION
+float AccX = 0;
+float AccY = 0;
+float AccZ = 0;
+
+// INA219 READINGS
+float voltage = 0;
+float shuntVoltage = 0;
+float current_mA = 0;
+float power_mW = 0;
+
+// TEMPERATURE
+float temperature = -127;
+
+// OLED PAGE
+int displayPage = 0;
+
+// TIMING
+unsigned long previousRead = 0;
+unsigned long previousDisplay = 0;
+
+const unsigned long READ_INTERVAL = 1000;
+const unsigned long DISPLAY_INTERVAL = 2500;
+
+// ============================================
+//          MPU6050 INITIALIZATION
+// ============================================
+
+bool initializeMPU() {
+
+  Serial.println("MPU6050 Testing...");
+
+  delay(500);
+
+  MPU_I2C.beginTransmission(MPU);
+
+  byte error = MPU_I2C.endTransmission();
+
+  if (error == 0) {
+
+    Serial.println("MPU6050 Connected Successfully!");
+
+  } else {
+
+    Serial.println("MPU6050 NOT detected!");
+
+    return false;
+  }
+
+  // WAKE UP MPU6050
+  MPU_I2C.beginTransmission(MPU);
+
+  MPU_I2C.write(0x6B);
+  MPU_I2C.write(0x00);
+
+  byte result = MPU_I2C.endTransmission();
+
+  if (result != 0) {
+
+    Serial.println("MPU6050 Wake-up Error!");
+
+    return false;
+  }
+
+  delay(1000);
+
+  Serial.println("MPU6050 Ready!");
+
+  return true;
+}
+
+// ============================================
+//       MPU6050 READING
+//       YOUR ORIGINAL REGISTER CODE
+// ============================================
+
+void readMPU6050() {
+
+  if (!mpuStatus) return;
+
+  MPU_I2C.beginTransmission(MPU);
+
+  MPU_I2C.write(0x3B);
+
+  MPU_I2C.endTransmission(false);
+
+  MPU_I2C.requestFrom(
+    (uint8_t)MPU,
+    (size_t)6,
+    (bool)true
+  );
+
+  if (MPU_I2C.available() < 6) {
+
+    Serial.println("MPU6050 Reading Error!");
+
+    return;
+  }
+
+  ax = (MPU_I2C.read() << 8) | MPU_I2C.read();
+
+  ay = (MPU_I2C.read() << 8) | MPU_I2C.read();
+
+  az = (MPU_I2C.read() << 8) | MPU_I2C.read();
+
+  // SAME CONVERSION AS YOUR CODE
+
+  AccX = ax / 16384.0;
+
+  AccY = ay / 16384.0;
+
+  AccZ = az / 16384.0;
+}
+
+// ============================================
+//              INA219 READING
+// ============================================
+
+void readINA219() {
+
+  if (!inaStatus) return;
+
+  voltage = ina219.getBusVoltage_V();
+
+  shuntVoltage = ina219.getShuntVoltage_mV();
+
+  current_mA = ina219.getCurrent_mA();
+
+  power_mW = ina219.getPower_mW();
+}
+
+// ============================================
+//              DS18B20 READING
+// ============================================
+
+void readTemperature() {
+
+  tempSensor.requestTemperatures();
+
+  temperature = tempSensor.getTempCByIndex(0);
+
+  if (temperature == DEVICE_DISCONNECTED_C) {
+
+    temperature = -127;
+
+    Serial.println("DS18B20 NOT DETECTED!");
+  }
+}
+
+// ============================================
+//              OLED PAGE 1
+//          MAIN SYSTEM MONITORING
+// ============================================
+
+void displayPageOne() {
+
+  display.clearDisplay();
+
+  display.setTextSize(1);
+
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+
+  display.println("RETROGUARD SYSTEM");
+
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
+
+  display.setCursor(0, 14);
+
+  display.print("Motor: ");
+
+  display.println(motorState ? "ON" : "OFF");
+
+  display.setCursor(0, 25);
+
+  display.print("Voltage: ");
+
+  if (inaStatus) {
+
+    display.print(voltage, 2);
+
+    display.println(" V");
+
+  } else {
+
+    display.println("ERROR");
+  }
+
+  display.setCursor(0, 36);
+
+  display.print("Current: ");
+
+  if (inaStatus) {
+
+    display.print(current_mA, 2);
+
+    display.println(" mA");
+
+  } else {
+
+    display.println("ERROR");
+  }
+
+  display.setCursor(0, 47);
+
+  display.print("Temperature: ");
+
+  if (temperature != -127) {
+
+    display.print(temperature, 1);
+
+    display.println(" C");
+
+  } else {
+
+    display.println("ERROR");
+  }
+
+  display.setCursor(0, 57);
+
+  display.print("Power: ");
+
+  display.print(power_mW, 2);
+
+  display.println(" mW");
+
+  display.display();
+}
+
+// ============================================
+//              OLED PAGE 2
+//          VIBRATION MONITORING
+// ============================================
+
+void displayPageTwo() {
+
+  display.clearDisplay();
+
+  display.setTextSize(1);
+
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+
+  display.println("VIBRATION MONITOR");
+
+  display.drawLine(0, 10, 127, 10, SSD1306_WHITE);
+
+  display.setCursor(0, 18);
+
+  display.print("X: ");
+
+  display.print(AccX, 3);
+
+  display.println(" g");
+
+  display.setCursor(0, 30);
+
+  display.print("Y: ");
+
+  display.print(AccY, 3);
+
+  display.println(" g");
+
+  display.setCursor(0, 42);
+
+  display.print("Z: ");
+
+  display.print(AccZ, 3);
+
+  display.println(" g");
+
+  display.setCursor(0, 55);
+
+  display.print("Motor: ON");
+
+  display.display();
+}
+
+// ============================================
+//              OLED UPDATE
+// ============================================
+
+void updateOLED() {
+
+  if (!oledStatus) return;
+
+  if (displayPage == 0) {
+
+    displayPageOne();
+
+    displayPage = 1;
+
+  } else {
+
+    displayPageTwo();
+
+    displayPage = 0;
+  }
+}
+
+// ============================================
+//              SERIAL OUTPUT
+// ============================================
+
+void printReadings() {
+
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("       RETROGUARD SYSTEM");
+  Serial.println("================================");
+
+  Serial.println("Relay: ON");
+  Serial.println("Motor: ON");
+
+  // INA219
+  Serial.println("\n--- INA219 ---");
+
+  if (inaStatus) {
+
+    Serial.print("Voltage: ");
+    Serial.print(voltage, 3);
+    Serial.println(" V");
+
+    Serial.print("Shunt Voltage: ");
+    Serial.print(shuntVoltage, 4);
+    Serial.println(" mV");
+
+    Serial.print("Current: ");
+    Serial.print(current_mA, 3);
+    Serial.println(" mA");
+
+    Serial.print("Power: ");
+    Serial.print(power_mW, 3);
+    Serial.println(" mW");
+
+  } else {
+
+    Serial.println("INA219 ERROR");
+  }
+
+  // MPU6050
+  Serial.println("\n--- MPU6050 ---");
+
+  if (mpuStatus) {
+
+    Serial.print("X: ");
+    Serial.print(AccX, 3);
+
+    Serial.print(" g  Y: ");
+    Serial.print(AccY, 3);
+
+    Serial.print(" g  Z: ");
+    Serial.print(AccZ, 3);
+
+    Serial.println(" g");
+
+  } else {
+
+    Serial.println("MPU6050 ERROR");
+  }
+
+  // DS18B20
+  Serial.println("\n--- DS18B20 ---");
+
+  if (temperature != -127) {
+
+    Serial.print("Temperature: ");
+    Serial.print(temperature, 2);
+    Serial.println(" C");
+
+  } else {
+
+    Serial.println("TEMPERATURE ERROR");
+  }
+
+  Serial.println("================================");
+}
+
+// ============================================
+//                  SETUP
+// ============================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  // --------------------------------
+  // RELAY PERMANENTLY ON
+  // --------------------------------
+
+  pinMode(RELAY_PIN, OUTPUT);
+
+  digitalWrite(RELAY_PIN, RELAY_ON);
+
+  motorState = true;
+
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("       RETROGUARD SYSTEM");
+  Serial.println("================================");
+
+  Serial.println("RELAY STATUS: ON");
+
+  Serial.println("MOTOR STATUS: ON");
+
+  // --------------------------------
+  // I2C INITIALIZATION
+  // --------------------------------
+
+  // OLED + INA219
+  Wire.begin();
+
+  // MPU6050 on Qwiic
+  MPU_I2C.begin();
+
+  // --------------------------------
+  // OLED INITIALIZATION
+  // --------------------------------
+
+  oledStatus = display.begin(
+    SSD1306_SWITCHCAPVCC,
+    OLED_ADDRESS
+  );
+
+  if (oledStatus) {
+
+    Serial.println("OLED Connected Successfully!");
+
+    display.clearDisplay();
+
+    display.setTextSize(1);
+
+    display.setTextColor(SSD1306_WHITE);
+
+    display.setCursor(0, 20);
+
+    display.println("RETROGUARD");
+
+    display.setCursor(0, 35);
+
+    display.println("Initializing...");
+
+    display.display();
+
+  } else {
+
+    Serial.println("OLED NOT detected!");
+  }
+
+  // --------------------------------
+  // INA219 INITIALIZATION
+  // --------------------------------
+
+  inaStatus = ina219.begin(&Wire);
+
+  if (inaStatus) {
+
+    Serial.println("INA219 Connected Successfully!");
+
+  } else {
+
+    Serial.println("INA219 NOT detected!");
+  }
+
+  // --------------------------------
+  // MPU6050 INITIALIZATION
+  // --------------------------------
+
+  mpuStatus = initializeMPU();
+
+  // --------------------------------
+  // DS18B20 INITIALIZATION
+  // --------------------------------
+
+  tempSensor.begin();
+
+  Serial.print("DS18B20 sensors found: ");
+
+  Serial.println(tempSensor.getDeviceCount());
+
+  Serial.println("--------------------------------");
+
+  Serial.println("INITIALIZATION COMPLETE");
+
+  Serial.println("RELAY: PERMANENTLY ON");
+
+  Serial.println("MOTOR: PERMANENTLY ON");
+
+  Serial.println("--------------------------------");
+
+  updateOLED();
+}
+
+// ============================================
+//                  MAIN LOOP
+// ============================================
+
+void loop() {
+
+  // KEEP RELAY PERMANENTLY ON
+  digitalWrite(RELAY_PIN, RELAY_ON);
+
+  motorState = true;
+
+  // --------------------------------
+  // SENSOR READINGS
+  // --------------------------------
+
+  if (millis() - previousRead >= READ_INTERVAL) {
+
+    previousRead = millis();
+
+    readINA219();
+
+    readMPU6050();
+
+    readTemperature();
+
+    printReadings();
+  }
+
+  // --------------------------------
+  // OLED DISPLAY UPDATE
+  // --------------------------------
+
+  if (millis() - previousDisplay >= DISPLAY_INTERVAL) {
+
+    previousDisplay = millis();
+
+    updateOLED();
+  }
+}

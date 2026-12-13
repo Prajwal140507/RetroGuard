@@ -20,6 +20,7 @@
 // --- Timing & Retry Configuration ---
 #define RETROGUARD_TX_INTERVAL_MS      2500UL   // Recommended: 2000-5000 ms (backend limit 120 req/min)
 #define RETROGUARD_HTTP_TIMEOUT_MS     15000UL
+#define RETROGUARD_WAKE_TIMEOUT_MS     65000UL  // Render Free tier cold-start wake tolerance
 #define RETROGUARD_MAX_RETRIES         3
 #define RETROGUARD_RETRY_BASE_MS       1000UL
 #define RETROGUARD_WIFI_BACKOFF_MAX_MS 30000UL

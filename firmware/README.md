@@ -1,6 +1,6 @@
 # RetroGuard — Arduino UNO R4 WiFi Hardware Integration & Firmware Guide
 
-> **Current Phase (Phase 9A):** Target microcontroller is confirmed as **Arduino UNO R4 WiFi** (Renesas RA4M1 + ESP32-S3 Wi-Fi co-processor — *not* UNO R4 Minima). Firmware scaffolding, TLS transport, NTP/RTC time sync, and strict Demo-vs-Hardware isolation are ready in software. Sensor drivers remain safely stubbed (`0`) until the hardware teammate confirms exact component specifications (`HARDWARE_COMPATIBILITY_CHECKLIST.md`).
+> **Current Phase (Phase 9B Passed -> Phase 9C Diagnostics):** Standalone Wi-Fi + TLS HTTPS connectivity passed on the physical **Arduino UNO R4 WiFi** (`COM7`, `115200 baud`, 2.4 GHz WPA3-Personal hotspot, `HTTP 200 OK` from Render backend after Render cold-start wake). Individual sensor diagnostics live under `firmware/diagnostics/` (`01`–`05`). Physical relay actuation (`D5`) remains **disabled** and reference sketches in `hardware_reference/` are preserved untouched.
 
 ---
 

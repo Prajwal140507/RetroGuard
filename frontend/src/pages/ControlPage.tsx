@@ -1,5 +1,5 @@
 import { motion } from "motion/react";
-import { Loader2, Power, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
+import { CheckCircle2, Clock, Loader2, Power, ShieldAlert, ShieldCheck, Terminal } from "lucide-react";
 import { MotorIllustration } from "../animations/MotorIllustration";
 import { StatusBanner } from "../components/UiStates";
 import type { RetroGuardStore } from "../hooks/useRetroGuardData";
@@ -13,7 +13,10 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
   const simRelay = sim?.relay_status ?? "ON";
   const isHardwareMode = store.operatingMode === "hardware" || device?.source_type === "hardware";
   const cmdState = store.relayCommandState;
+  const hwDryRunState = store.hardwareDryRunState;
+  const latestHwCmd = store.latestHardwareRelayCommand;
   const isBusy = cmdState.status === "sending" || cmdState.status === "awaiting_simulator";
+  const isHwDryRunBusy = hwDryRunState.status === "sending" || hwDryRunState.status === "awaiting_ack";
   const displayTarget = cmdState.targetRelay ?? simRelay;
   const isVisualOn = displayTarget === "ON";
   const reducedMotion = store.settings?.reduced_motion ?? false;
@@ -21,6 +24,11 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
   const toggleDemoRelay = async (next: "ON" | "OFF") => {
     if (isBusy) return;
     await store.setSimulatorRelay(next);
+  };
+
+  const triggerHardwareDryRun = async (next: "ON" | "OFF") => {
+    if (isHwDryRunBusy) return;
+    await store.sendHardwareDryRunRelay(next);
   };
 
   return (
@@ -48,7 +56,25 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
         </div>
       </div>
 
-      {cmdState.message && (
+      {isHardwareMode && hwDryRunState.message && (
+        <StatusBanner
+          tone={hwDryRunState.tone === "error" ? "error" : hwDryRunState.tone === "success" ? "success" : "info"}
+          title={
+            hwDryRunState.status === "sending"
+              ? `Queuing Dry-Run ${hwDryRunState.targetState}...`
+              : hwDryRunState.status === "awaiting_ack"
+                ? "Awaiting UNO R4 WiFi Dry-Run ACK..."
+                : hwDryRunState.tone === "error"
+                  ? "Dry-Run Command Issue"
+                  : hwDryRunState.tone === "success"
+                    ? "Dry-Run Acknowledged (D5 Actuation Disabled)"
+                    : "Dry-Run Command Queued"
+          }
+          message={hwDryRunState.message}
+        />
+      )}
+
+      {!isHardwareMode && cmdState.message && (
         <StatusBanner
           tone={cmdState.tone === "error" ? "error" : cmdState.tone === "success" ? "success" : "info"}
           title={
@@ -167,34 +193,141 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              disabled={isHardwareMode || isBusy}
-              onClick={() => toggleDemoRelay("ON")}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
-                confirmedRelay === "ON" && !isBusy
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {isBusy && displayTarget === "ON" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
-              {isBusy && displayTarget === "ON" ? "Starting..." : "Demo Power ON"}
-            </button>
-            <button
-              type="button"
-              disabled={isHardwareMode || isBusy}
-              onClick={() => toggleDemoRelay("OFF")}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
-                confirmedRelay === "OFF" && !isBusy
-                  ? "border-slate-400 bg-slate-100 text-slate-900"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {isBusy && displayTarget === "OFF" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
-              {isBusy && displayTarget === "OFF" ? "Stopping..." : "Demo Power OFF"}
-            </button>
-          </div>
+          {isHardwareMode ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 uppercase">
+                      Phase 9G Non-Actuating Dry-Run
+                    </span>
+                    <h4 className="mt-1 font-display text-sm font-bold text-slate-900">
+                      Hardware Mode Command Pipeline Test (D5 Disabled)
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Verifies authenticated Website → Backend → UNO R4 WiFi delivery &amp; ACK without energizing the physical relay.
+                    </p>
+                  </div>
+                  {hwDryRunState.lastLatencyMs !== null && (
+                    <span className="rounded-full bg-white px-2.5 py-1 font-mono-num text-[11px] font-semibold text-slate-700 ring-1 ring-emerald-200">
+                      {hwDryRunState.lastLatencyMs} ms
+                    </span>
+                  )}
+                </div>
+
+                {/* Distinct Requested / Acknowledged / Physically Confirmed states */}
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="rounded-xl border border-emerald-100 bg-white p-3">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">1. Requested State</p>
+                    <p className="mt-1 font-display text-sm font-bold text-slate-900">
+                      {latestHwCmd ? `${latestHwCmd.requested_state} (${latestHwCmd.status})` : "None"}
+                    </p>
+                    <p className="mt-0.5 font-mono-num text-[10px] text-slate-500">
+                      {latestHwCmd ? latestHwCmd.command_id : "No request queued"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-100 bg-white p-3">
+                    <p className="text-[10px] font-semibold text-slate-400 uppercase">2. Arduino Acknowledged</p>
+                    <p className="mt-1 flex items-center gap-1.5 font-display text-sm font-bold text-slate-900">
+                      {latestHwCmd?.status === "acknowledged" ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          {latestHwCmd.requested_state} (Dry-Run)
+                        </>
+                      ) : latestHwCmd?.status === "expired" ? (
+                        <span className="text-amber-700">Expired (TTL)</span>
+                      ) : latestHwCmd ? (
+                        <>
+                          <Clock className="h-4 w-4 text-blue-600" />
+                          {latestHwCmd.status}
+                        </>
+                      ) : (
+                        "Awaiting test"
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      {latestHwCmd?.acknowledged_at
+                        ? formatTimestamp(latestHwCmd.acknowledged_at, tz)
+                        : "D5 actuation = false"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                    <p className="text-[10px] font-semibold text-amber-800 uppercase">3. Physically Confirmed</p>
+                    <p className="mt-1 font-display text-sm font-bold text-amber-900">
+                      {latestHwCmd?.physical_confirmed_state ?? confirmedRelay}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-amber-700">
+                      Physical GPIO switching locked OFF
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    disabled={isHwDryRunBusy}
+                    onClick={() => triggerHardwareDryRun("ON")}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-emerald-300 bg-white px-4 py-3 text-xs font-bold text-emerald-800 shadow-xs transition hover:bg-emerald-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isHwDryRunBusy && hwDryRunState.targetState === "ON" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                    ) : (
+                      <Power className="h-3.5 w-3.5 text-emerald-600" />
+                    )}
+                    {isHwDryRunBusy && hwDryRunState.targetState === "ON"
+                      ? "Testing Dry-Run ON..."
+                      : "Send Dry-Run ON (No Actuation)"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isHwDryRunBusy}
+                    onClick={() => triggerHardwareDryRun("OFF")}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-xs font-bold text-slate-800 shadow-xs transition hover:bg-slate-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isHwDryRunBusy && hwDryRunState.targetState === "OFF" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                    ) : (
+                      <Power className="h-3.5 w-3.5 text-slate-600" />
+                    )}
+                    {isHwDryRunBusy && hwDryRunState.targetState === "OFF"
+                      ? "Testing Dry-Run OFF..."
+                      : "Send Dry-Run OFF (No Actuation)"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={isHardwareMode || isBusy}
+                onClick={() => toggleDemoRelay("ON")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  confirmedRelay === "ON" && !isBusy
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {isBusy && displayTarget === "ON" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+                {isBusy && displayTarget === "ON" ? "Starting..." : "Demo Power ON"}
+              </button>
+              <button
+                type="button"
+                disabled={isHardwareMode || isBusy}
+                onClick={() => toggleDemoRelay("OFF")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-2xl border px-4 py-3 text-xs font-bold transition active:scale-98 disabled:cursor-not-allowed disabled:opacity-60 ${
+                  confirmedRelay === "OFF" && !isBusy
+                    ? "border-slate-400 bg-slate-100 text-slate-900"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {isBusy && displayTarget === "OFF" && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+                {isBusy && displayTarget === "OFF" ? "Stopping..." : "Demo Power OFF"}
+              </button>
+            </div>
+          )}
 
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600">
             <div className="flex items-center gap-2 font-semibold text-slate-800">
@@ -214,10 +347,51 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
       <section className="rg-card p-5">
         <div className="flex items-center gap-2">
           <Terminal className="h-4 w-4 text-slate-600" />
-          <h3 className="font-display text-sm font-bold text-slate-900">Simulator Command History</h3>
+          <h3 className="font-display text-sm font-bold text-slate-900">
+            {isHardwareMode ? "Hardware Dry-Run Command Audit" : "Simulator Command History"}
+          </h3>
         </div>
 
-        {store.simulatorCommands.length === 0 ? (
+        {isHardwareMode ? (
+          store.hardwareRelayCommands.length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-400">
+              No hardware dry-run commands issued yet. Use the Dry-Run test buttons above to test app-to-Arduino delivery safely.
+            </p>
+          ) : (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase">
+                  <tr>
+                    <th className="py-2 pr-4">Time</th>
+                    <th className="py-2 pr-4">Command ID</th>
+                    <th className="py-2 pr-4">Requested</th>
+                    <th className="py-2 pr-4">Mode</th>
+                    <th className="py-2 pr-4">Status</th>
+                    <th className="py-2 pr-4">Physically Confirmed</th>
+                    <th className="py-2">Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {store.hardwareRelayCommands.slice(0, 12).map((cmd) => (
+                    <tr key={cmd.command_id}>
+                      <td className="py-2 pr-4 font-mono-num text-slate-500">{formatTimestamp(cmd.issued_at, tz)}</td>
+                      <td className="py-2 pr-4 font-mono-num text-slate-700">{cmd.command_id}</td>
+                      <td className="py-2 pr-4 font-bold text-slate-900">{cmd.requested_state}</td>
+                      <td className="py-2 pr-4">
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                          {cmd.command_mode}
+                        </span>
+                      </td>
+                      <td className="py-2 pr-4 font-semibold text-slate-800">{cmd.status}</td>
+                      <td className="py-2 pr-4 font-semibold text-amber-800">{cmd.physical_confirmed_state}</td>
+                      <td className="py-2 text-slate-600">{cmd.ack_note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : store.simulatorCommands.length === 0 ? (
           <p className="py-6 text-center text-xs text-slate-400">No simulator commands issued yet.</p>
         ) : (
           <div className="mt-3 overflow-x-auto">

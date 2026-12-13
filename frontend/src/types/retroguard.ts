@@ -84,8 +84,36 @@ export interface LiveSnapshotResponse {
   physical_relay_control_enabled: boolean;
   latest: LatestTelemetryResponse;
   simulator: SimulatorState | null;
+  hardware_relay_command?: HardwareRelayCommand | null;
   unacknowledged_active_count: number;
   server_time_utc: string;
+}
+
+export interface HardwareRelayCommand {
+  id: number;
+  command_id: string;
+  client_request_id: string | null;
+  device_id: string;
+  requested_state: "ON" | "OFF";
+  command_mode: "dry_run" | "physical";
+  status: "requested" | "delivered" | "acknowledged" | "confirmed" | "expired" | "rejected" | "superseded";
+  physical_actuation: boolean;
+  physical_confirmed_state: "ON" | "OFF" | "UNKNOWN";
+  requested_by: string;
+  ack_note: string;
+  issued_at: string;
+  expires_at: string;
+  delivered_at: string | null;
+  acknowledged_at: string | null;
+  confirmed_at: string | null;
+}
+
+export interface HardwareDryRunUiState {
+  status: "idle" | "sending" | "awaiting_ack" | "error";
+  targetState: "ON" | "OFF" | null;
+  tone: "info" | "success" | "error" | null;
+  message: string | null;
+  lastLatencyMs: number | null;
 }
 
 export interface RelayCommandState {

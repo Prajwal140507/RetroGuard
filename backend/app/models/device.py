@@ -142,3 +142,56 @@ class SimulatorCommandHistory(db.Model):
             "note": self.note,
             "issued_at": ensure_utc(self.issued_at).isoformat(),
         }
+
+
+class HardwareRelayCommand(db.Model):
+    """Authenticated hardware relay command lifecycle (dry-run vs physical)."""
+
+    __tablename__ = "hardware_relay_commands"
+    __table_args__ = (
+        db.Index("ix_hw_relay_cmd_device_issued", "device_id", "issued_at"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    command_id = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    client_request_id = db.Column(db.String(64), nullable=True, index=True)
+    device_id = db.Column(db.String(64), db.ForeignKey("devices.id"), nullable=False, index=True)
+
+    requested_state = db.Column(db.String(16), nullable=False)  # ON | OFF
+    command_mode = db.Column(db.String(16), nullable=False, default="dry_run")  # dry_run | physical
+    status = db.Column(db.String(24), nullable=False, default="requested", index=True)
+    physical_actuation = db.Column(db.Boolean, nullable=False, default=False)
+    physical_confirmed_state = db.Column(db.String(16), nullable=False, default="UNKNOWN")
+
+    requested_by = db.Column(db.String(64), nullable=False, default="operator")
+    ack_note = db.Column(db.String(255), nullable=False, default="")
+
+    issued_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utc_now, index=True)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False, index=True)
+    delivered_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    acknowledged_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    confirmed_at = db.Column(db.DateTime(timezone=True), nullable=True)
+
+    def to_dict(self) -> dict:
+        delivered = ensure_utc(self.delivered_at)
+        acked = ensure_utc(self.acknowledged_at)
+        confirmed = ensure_utc(self.confirmed_at)
+        return {
+            "id": self.id,
+            "command_id": self.command_id,
+            "client_request_id": self.client_request_id,
+            "device_id": self.device_id,
+            "requested_state": self.requested_state,
+            "command_mode": self.command_mode,
+            "status": self.status,
+            "physical_actuation": bool(self.physical_actuation),
+            "physical_confirmed_state": self.physical_confirmed_state,
+            "requested_by": self.requested_by,
+            "ack_note": self.ack_note,
+            "issued_at": ensure_utc(self.issued_at).isoformat(),
+            "expires_at": ensure_utc(self.expires_at).isoformat(),
+            "delivered_at": delivered.isoformat() if delivered else None,
+            "acknowledged_at": acked.isoformat() if acked else None,
+            "confirmed_at": confirmed.isoformat() if confirmed else None,
+        }
+
