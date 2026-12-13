@@ -475,8 +475,58 @@ def evaluate_device_health(
     )
 
     score = round(max(0.0, min(100.0, score)), 1)
+    health_label_override: str | None = None
 
-    if has_critical_condition or score < 55.0:
+    is_hardware = not device.is_demo and (source or device.source_type) == "hardware"
+    is_unpowered_or_unloaded = (
+        is_hardware
+        and running_frames == 0
+        and fault_frames == 0
+        and (latest.current is None or latest.current <= settings.idle_current_threshold_a)
+        and not has_critical_condition
+    )
+
+    if is_unpowered_or_unloaded:
+        is_unpowered = latest.voltage is not None and latest.voltage < (settings.undervoltage_v * 0.65)
+        health_status = "insufficient_data"
+        health_label_override = "Unpowered / Standby Baseline" if is_unpowered else "Idle Baseline (No Motor Load)"
+        score = None
+        v_text = f"{latest.voltage:.2f} V" if latest.voltage is not None else "V unavailable"
+        c_text = f"{latest.current:.3f} A" if latest.current is not None else "A unavailable"
+        t_text = f"{latest.temperature:.1f} °C" if latest.temperature is not None else "°C unavailable"
+        vib_text = f"{latest.vibration:.3f} g" if latest.vibration is not None else "g unavailable"
+        reasons = [
+            (
+                f"All {len(valid_recent)} recent hardware frames were recorded with the motor supply disconnected/unpowered "
+                f"({v_text}, {c_text}). No fault is indicated, and active motor health under load has not been measured yet."
+                if is_unpowered
+                else f"All {len(valid_recent)} recent hardware frames show the motor idle with no active current draw "
+                f"({v_text}, {c_text}). Active running health awaits loaded operation."
+            )
+        ]
+        recommendations = [
+            "Measure disconnected supply voltage at the bench with a multimeter, then collect supervised nominal 6 V running telemetry before evaluating active motor health."
+        ]
+        score_factors.append(
+            {
+                "factor": "Supply & Load Verification",
+                "deduction": 0,
+                "status": "insufficient_data",
+                "detail": health_label_override,
+            }
+        )
+        advisories = [
+            {
+                "title": "Awaiting Powered Motor Baseline",
+                "category": "calibration",
+                "severity": "info",
+                "reason": reasons[0],
+                "recommendation": recommendations[0],
+                "observation_period": obs_period,
+                "supporting_readings": f"{v_text}, {c_text}, {t_text}, {vib_text}",
+            }
+        ]
+    elif has_critical_condition or score < 55.0:
         health_status = "critical"
     elif has_attention_condition or score < 85.0:
         health_status = "attention_required"
@@ -510,7 +560,7 @@ def evaluate_device_health(
         "observation_window": window_size,
         "health_score": score,
         "health_status": health_status,
-        "health_label": STATUS_LABELS[health_status],
+        "health_label": health_label_override or STATUS_LABELS[health_status],
         "score_disclaimer": "Explainable demonstration indicator; not a scientifically validated probability of failure.",
         "reasons": reasons,
         "recommendations": unique_recommendations,

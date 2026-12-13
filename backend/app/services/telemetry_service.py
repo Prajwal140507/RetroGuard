@@ -35,6 +35,17 @@ def _infer_device_source(device_id: str, explicit_source: str | None = None) -> 
     return "simulator"
 
 
+HARDWARE_6V_PROFILE_DEFAULTS = {
+    "overvoltage_v": 6.8,
+    "undervoltage_v": 4.8,
+    "overcurrent_a": 0.35,
+    "overtemperature_c": 45.0,
+    "vibration_warning_g": 0.25,
+    "vibration_critical_g": 0.50,
+    "idle_current_threshold_a": 0.010,
+}
+
+
 def ensure_default_device_seeded() -> Device:
     """Create the default demo device (with simulator state) and hardware device slot if absent."""
     default_id = current_app.config["DEFAULT_DEVICE_ID"]
@@ -96,13 +107,23 @@ def get_or_create_device_and_settings(
 
     settings = AppSetting.query.filter_by(device_id=device_id).first()
     if settings is None:
-        settings = AppSetting(
-            device_id=device_id,
-            appliance_name=device.name,
-            tariff_inr_per_kwh=device.tariff_inr_per_kwh,
-            offline_timeout_seconds=device.offline_timeout_seconds,
-            demo_mode=(device.source_type == "simulator"),
-        )
+        if device.source_type == "hardware":
+            settings = AppSetting(
+                device_id=device_id,
+                appliance_name=device.name,
+                tariff_inr_per_kwh=device.tariff_inr_per_kwh,
+                offline_timeout_seconds=device.offline_timeout_seconds,
+                demo_mode=False,
+                **HARDWARE_6V_PROFILE_DEFAULTS,
+            )
+        else:
+            settings = AppSetting(
+                device_id=device_id,
+                appliance_name=device.name,
+                tariff_inr_per_kwh=device.tariff_inr_per_kwh,
+                offline_timeout_seconds=device.offline_timeout_seconds,
+                demo_mode=True,
+            )
         db.session.add(settings)
         db.session.flush()
 
@@ -114,10 +135,20 @@ def _determine_operating_status(
     current_a: float | None,
     data_quality: str,
     idle_current_threshold_a: float,
+    voltage_v: float | None = None,
+    undervoltage_v: float | None = None,
 ) -> str:
     if data_quality == "invalid":
         return "FAULT"
     if relay_status == "OFF":
+        return "STANDBY"
+    if (
+        voltage_v is not None
+        and undervoltage_v is not None
+        and voltage_v < (undervoltage_v * 0.65)
+        and (current_a is None or current_a <= idle_current_threshold_a)
+    ):
+        # Supply disconnected / unpowered rail (distinct from active powered IDLE or FAULT)
         return "STANDBY"
     if current_a is not None and current_a <= idle_current_threshold_a:
         return "IDLE"
@@ -172,6 +203,8 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
         validated.current,
         validated.data_quality,
         settings.idle_current_threshold_a,
+        voltage_v=validated.voltage if "voltage" not in validated.invalid_fields else None,
+        undervoltage_v=settings.undervoltage_v,
     )
 
     reading = SensorReading(

@@ -221,9 +221,10 @@ def evaluate_alerts_for_reading(
         else:
             _resolve_alert(reading.device_id, reading.source, "abnormal_vibration", ts)
 
-    # Experimental AI anomaly alert (independent of threshold alerts)
+    # Experimental AI anomaly alert (active for simulator; informational-only for hardware
+    # until hardware-specific baselines and evaluation data are validated)
     if ai_result and ai_result.get("available"):
-        if ai_result.get("is_anomaly"):
+        if reading.is_demo and ai_result.get("is_anomaly"):
             score = ai_result.get("anomaly_score")
             triggered.append(
                 _upsert_dedup_alert(

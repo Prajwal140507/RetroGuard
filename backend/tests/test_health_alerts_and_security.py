@@ -305,3 +305,134 @@ def test_hardware_and_demo_strict_isolation(client, device_headers, operator_hea
     assert hw_snap.get_json()["simulator"] is None
 
 
+def test_hardware_unpowered_and_6v_profile_analytics(client, device_headers, operator_headers):
+    """Unpowered 1.02 V hardware readings must not score 100/100 or fault, and 6V hardware profile stays separate."""
+    now = datetime.now(timezone.utc)
+
+    # Verify retroguard-hw-001 received preliminary 6V defaults while retroguard-demo-001 kept 5V defaults
+    hw_settings = client.get("/api/v1/settings?device_id=retroguard-hw-001", headers=operator_headers).get_json()
+    demo_settings = client.get("/api/v1/settings?device_id=retroguard-demo-001", headers=operator_headers).get_json()
+    assert hw_settings["thresholds"]["overvoltage_v"] == 6.8
+    assert hw_settings["thresholds"]["idle_current_threshold_a"] == 0.01
+    assert demo_settings["thresholds"]["overvoltage_v"] == 5.6
+    assert demo_settings["thresholds"]["idle_current_threshold_a"] == 0.05
+
+    # Stream 3 unpowered hardware frames (1.02 V, 0.000 A, 27.2 C, 0.004 g, relay UNKNOWN)
+    for idx in range(3):
+        res = client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-hw-001",
+                "sample_id": f"hw-unpow-{idx}",
+                "source": "hardware",
+                "timestamp": _iso(now - timedelta(seconds=6 - idx * 2)),
+                "voltage": 1.02,
+                "current": 0.0,
+                "temperature": 27.2,
+                "vibration": 0.004,
+                "relay_status": "UNKNOWN",
+            },
+        )
+        assert res.status_code == 201
+        reading = res.get_json()["reading"]
+        assert reading["relay_status"] == "UNKNOWN"
+        assert reading["operating_status"] == "STANDBY"
+
+    hw_health = client.get("/api/v1/devices/retroguard-hw-001/health?source=hardware", headers=operator_headers).get_json()
+    assert hw_health["health_score"] is None
+    assert hw_health["health_status"] == "insufficient_data"
+    assert hw_health["health_label"] == "Unpowered / Standby Baseline"
+
+    # Unpowered hardware must NOT generate critical threshold faults or simulator-AI alerts
+    hw_alerts = client.get(
+        "/api/v1/alerts?device_id=retroguard-hw-001&source=hardware&status=active",
+        headers=operator_headers,
+    ).get_json()
+    assert all(a["alert_type"] != "ai_anomaly" for a in hw_alerts["alerts"])
+    assert all(a["severity"] != "critical" for a in hw_alerts["alerts"])
+
+    # Stream 5 steady nominal 6V Motor ON hardware readings (5.92 V, 0.0416 A)
+    for idx in range(5):
+        res = client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-hw-001",
+                "sample_id": f"hw-6v-run-{idx}",
+                "source": "hardware",
+                "timestamp": _iso(now + timedelta(seconds=2 + idx * 2)),
+                "voltage": 5.92,
+                "current": 0.0416,
+                "temperature": 27.4,
+                "vibration": 0.065,
+                "relay_status": "UNKNOWN",
+            },
+        )
+        assert res.status_code == 201
+        assert res.get_json()["reading"]["operating_status"] == "RUNNING"
+
+    # Default window includes the 1.02V -> 5.92V step transition (voltage variance > 0.25V)
+    hw_transition_health = client.get(
+        "/api/v1/devices/retroguard-hw-001/health?source=hardware",
+        headers=operator_headers,
+    ).get_json()
+    assert hw_transition_health["health_status"] == "attention_required"
+
+    # Steady-state 5-sample window reflects healthy 6V operation
+    hw_run_health = client.get(
+        "/api/v1/devices/retroguard-hw-001/health?source=hardware&window=5",
+        headers=operator_headers,
+    ).get_json()
+    assert hw_run_health["health_status"] == "normal"
+    assert hw_run_health["health_score"] is not None and hw_run_health["health_score"] >= 90.0
+
+    # Powered 6V rail with zero motor load -> IDLE + Idle Baseline (resilient to trailing partial frame)
+    for idx in range(3):
+        idle_res = client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-hw-idle",
+                "sample_id": f"hw-6v-idle-{idx}",
+                "source": "hardware",
+                "timestamp": _iso(now + timedelta(seconds=idx * 2)),
+                "voltage": 6.0,
+                "current": 0.0,
+                "temperature": 27.0,
+                "vibration": 0.002,
+                "relay_status": "UNKNOWN",
+            },
+        )
+        assert idle_res.status_code == 201
+        assert idle_res.get_json()["reading"]["operating_status"] == "IDLE"
+
+    partial_idle_res = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-idle",
+            "sample_id": "hw-6v-idle-partial",
+            "source": "hardware",
+            "timestamp": _iso(now + timedelta(seconds=6)),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": None,
+            "vibration": None,
+            "relay_status": "UNKNOWN",
+        },
+    )
+    assert partial_idle_res.status_code == 201
+    assert partial_idle_res.get_json()["reading"]["operating_status"] == "IDLE"
+
+    idle_health = client.get(
+        "/api/v1/devices/retroguard-hw-idle/health?source=hardware",
+        headers=operator_headers,
+    ).get_json()
+    assert idle_health["health_score"] is None
+    assert idle_health["health_status"] == "insufficient_data"
+    assert idle_health["health_label"] == "Idle Baseline (No Motor Load)"
+
+
+
+

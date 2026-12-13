@@ -72,5 +72,16 @@ Track every phase from workspace setup to cloud readiness and future hardware do
   - Created modular firmware skeleton under `firmware/retroguard_uno_r4_wifi/` with gitignored `arduino_secrets.h`, TLS Root CA verification (`Google Trust Services` compatible with ESP32-S3 `cacrt_all.pem`), UTC ISO-8601 time sync, dynamic `1 g`-removed RMS vibration helper, null missing-sensor reporting, and compile-time relay-control disable lock (`0`)
   - Documented component compatibility and pending hardware specifications in `firmware/HARDWARE_COMPATIBILITY_CHECKLIST.md` (no PIR sensors; physical relay control disabled)
   - Hardened backend & frontend strict isolation between **Demo Mode (`retroguard-demo-001`, `simulator`)** and **Hardware Mode (`retroguard-hw-001`, `hardware`)**, including `403 SIMULATOR_HARDWARE_ISOLATION` guard and real-data AI disclaimer
-- [ ] **Phase 9B (Confirmed Sensor Verification & Firmware Assembly):** Pending hardware teammate confirmation of INA219, MPU6050 logic-level/bus, temperature sensor part, OLED driver, relay sense spec, and low-voltage DC motor ratings
-- [ ] **Phase 9C (Supervised Bench Testing & Hardware-to-Cloud Live Demo):** Pending physical board & instructor-supervised testing
+- [x] **Phase 9B (Connectivity-Only Physical Test — PASSED on Arduino UNO R4 WiFi):**
+  - Created and compiled standalone `firmware/connectivity_test/connectivity_test.ino` (`arduino:renesas_uno:unor4wifi`: `63480` B flash `24%`, `7584` B RAM `23%`) with zero sensor/motor/relay activation and TLS Root CA verification intact
+  - Physical hardware verification passed on `COM7` (`115200 baud`) over 2.4 GHz WPA3-Personal mobile hotspot: first HTTPS probe timed out during Render Free cold start (>45 s); second HTTPS probe succeeded with **`HTTP 200 OK` in `16939 ms`** (`status: ok`, `database: connected`, `physical_relay_control_enabled: false`)
+  - Reviewed Render cold-start window (`>= 65 s` recommended for initial wake probe + 1 retry) and Cloudflare `Transfer-Encoding: chunked` body decoding for upcoming Phase 9C cloud telemetry transport
+- [x] **Phase 9C (Physical Hardware-to-Cloud-to-Frontend Integration — VERIFIED):**
+  - Audited `hardware_reference/INA219_OLED_Diagnostic.txt` and `hardware_reference/Integrated_Sensor_Test.txt`
+  - Resolved Arduino IDE libraries (`OneWire@2.3.8`, `DallasTemperature@4.1.0`, alongside `Adafruit INA219@1.2.3`, `Adafruit GFX Library@2.0.1`, `Adafruit SSD1306@2.5.18`, `Adafruit BusIO@1.17.4`, `WiFiS3`, `WiFiSSLClient`)
+  - Created and compiled `firmware/RETROGUARD_Integrated_Cloud/RETROGUARD_Integrated_Cloud.ino` for `arduino:renesas_uno:unor4wifi` fixing INA219 signed zero-offset ADC clamping, MPU6050 `0.000 g` detection, DS18B20 `-127`/`85 °C` filtering, and NTP/RTC UTC sync (`2026-12-13T19:45:15Z`), with relay `D5` disabled (`INPUT`)
+  - Verified live physical UNO R4 WiFi `HTTP 201` telemetry to Render (`retroguard-hw-001`, `source="hardware"`, `LIVE HARDWARE`, `1.02 V`, `0.000 A`, `27.2 °C`, `0.004 g` RMS, `relay_status="UNKNOWN"`) while preserving Demo Mode isolation
+- [ ] **Phase 9D (Hardware-Specific Analytics & Supervised 6 V Bench Calibration):**
+  - Documented nominal `6 V` hardware operating profile vs `5 V` simulator profile and unpowered `1.02 V` bench checks in `firmware/HARDWARE_CALIBRATION_PLAN.md`
+  - Updated backend health/operating/alert analytics so unpowered/unloaded hardware reports `Unpowered / Standby Baseline` (`health_score: null`) instead of `100/100 Healthy` or false faults, and simulator-trained AI stays informational only for hardware until real baselines are validated
+  - Pending supervised bench calibration and live load observation under instructor supervision
