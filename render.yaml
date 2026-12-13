@@ -44,6 +44,8 @@ services:
         value: operator
       - key: OPERATOR_PASSWORD
         sync: false # Set fresh strong password in Render Dashboard
+      - key: ALLOW_PHYSICAL_RELAY_CONTROL
+        sync: false # Optional instructor-only gate; defaults fail-closed to false unless explicitly set to true in Render Dashboard
 
   # Service 2 — RetroGuard Frontend (React + Vite + Tailwind + PWA Static Site)
   - type: web

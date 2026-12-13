@@ -18,6 +18,13 @@ def _parse_bool(value: str | None, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def resolve_physical_relay_control(value: str | None) -> bool:
+    """Resolve physical relay authorization fail-closed (disabled by default)."""
+    if value is None:
+        return False
+    return value.strip().lower() in {"true", "1"}
+
+
 def _normalize_database_url(raw_url: str | None) -> str:
     """Ensure SQLAlchemy URL works cleanly for both SQLite and Render PostgreSQL."""
     if not raw_url:
@@ -91,8 +98,10 @@ class Config:
     DEVICE_OFFLINE_TIMEOUT_SECONDS = int(os.getenv("DEVICE_OFFLINE_TIMEOUT_SECONDS", "20"))
     MAX_ENERGY_GAP_SECONDS = int(os.getenv("MAX_ENERGY_GAP_SECONDS", "60"))
 
-    # Physical relay safety lock — remains False until hardware validation
-    ALLOW_PHYSICAL_RELAY_CONTROL = False
+    # Physical relay safety lock — disabled by default and fail-closed unless explicitly authorized
+    ALLOW_PHYSICAL_RELAY_CONTROL = resolve_physical_relay_control(
+        os.getenv("ALLOW_PHYSICAL_RELAY_CONTROL")
+    )
 
     @classmethod
     def validate_production_safety(cls) -> None:
@@ -118,6 +127,7 @@ class TestingConfig(Config):
 
     TESTING = True
     RATELIMIT_ENABLED = False
+    ALLOW_PHYSICAL_RELAY_CONTROL = False
     SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
     DEVICE_INGEST_KEY = "test-device-key"
     ADMIN_API_KEY = "test-admin-key"

@@ -9,7 +9,7 @@ import click
 from flask import Flask, jsonify
 from werkzeug.exceptions import HTTPException
 
-from app.config import Config
+from app.config import Config, resolve_physical_relay_control
 from app.extensions import cors, db, limiter, migrate
 from app.routes import register_blueprints
 from app.services.auth_service import ensure_default_operator
@@ -43,6 +43,10 @@ def create_app(config_class: type[Config] = Config, initialize_seed: bool = True
     """Create and configure the Flask application instance."""
     app = Flask(__name__)
     app.config.from_object(config_class)
+    if not app.config.get("TESTING"):
+        app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] = resolve_physical_relay_control(
+            os.getenv("ALLOW_PHYSICAL_RELAY_CONTROL")
+        )
     app.json.sort_keys = False
     if not app.config.get("TESTING"):
         config_class.validate_production_safety()

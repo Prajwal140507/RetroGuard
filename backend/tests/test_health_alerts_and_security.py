@@ -810,6 +810,116 @@ def test_gated_physical_relay_flow_emergency_stop_and_lock_enforcement(app, clie
         app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] = False
 
 
+def test_option_b_physical_relay_env_resolution_is_fail_closed(monkeypatch, tmp_path):
+    """Verify ALLOW_PHYSICAL_RELAY_CONTROL reads env safely, disabled by default and fail-closed."""
+    from app import create_app
+    from app.config import Config, TestingConfig, resolve_physical_relay_control
+    from app.extensions import db
+
+    assert TestingConfig.ALLOW_PHYSICAL_RELAY_CONTROL is False
+
+    # Unset, empty, false, ambiguous, and malformed values all fail closed to False
+    for raw_val in (None, "", "   ", "false", "0", "no", "off", "yes", "on", "maybe", "enabled"):
+        assert resolve_physical_relay_control(raw_val) is False
+
+    # Only explicit "true" (case-insensitive) or "1" authorizes physical control
+    for auth_val in ("true", "TRUE", " True ", "1"):
+        assert resolve_physical_relay_control(auth_val) is True
+
+    class IsolatedOptBConfig(Config):
+        TESTING = False
+        RATELIMIT_ENABLED = False
+        AI_AUTO_TRAIN = False
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{(tmp_path / 'optb.db').as_posix()}"
+
+    monkeypatch.setenv("FLASK_ENV", "development")
+
+    # 1. Unset -> disabled by default
+    monkeypatch.delenv("ALLOW_PHYSICAL_RELAY_CONTROL", raising=False)
+    app_default = create_app(config_class=IsolatedOptBConfig, initialize_seed=True)
+    with app_default.test_client() as c:
+        h = c.get("/api/v1/health")
+        assert h.status_code == 200
+        assert h.get_json()["physical_relay_control_enabled"] is False
+    with app_default.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    # 2. Malformed value -> fails closed
+    monkeypatch.setenv("ALLOW_PHYSICAL_RELAY_CONTROL", "unexpected-value")
+    app_bad = create_app(config_class=IsolatedOptBConfig, initialize_seed=True)
+    with app_bad.test_client() as c:
+        h = c.get("/api/v1/health")
+        assert h.status_code == 200
+        assert h.get_json()["physical_relay_control_enabled"] is False
+        op_tok = c.post(
+            "/api/v1/auth/login",
+            json={"username": Config.OPERATOR_USERNAME, "password": Config.OPERATOR_PASSWORD},
+        ).get_json()["access_token"]
+        blocked = c.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            json={"desired_state": "ON"},
+        )
+        assert blocked.status_code == 403
+        assert blocked.get_json()["error"] == "PHYSICAL_CONTROL_DISABLED"
+    with app_bad.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    # 3. Explicitly authorized ("true") -> armed in /health and /live-snapshot while demo stays isolated
+    monkeypatch.setenv("ALLOW_PHYSICAL_RELAY_CONTROL", "true")
+    app_armed = create_app(config_class=IsolatedOptBConfig, initialize_seed=True)
+    with app_armed.test_client() as c:
+        h = c.get("/api/v1/health")
+        assert h.status_code == 200
+        assert h.get_json()["physical_relay_control_enabled"] is True
+
+        # Demo snapshot shows flag, while Demo relay endpoint stays isolated (403)
+        demo_snap = c.get("/api/v1/devices/retroguard-demo-001/live-snapshot?source=simulator")
+        assert demo_snap.status_code == 200
+        assert demo_snap.get_json()["physical_relay_control_enabled"] is True
+
+        op_tok = c.post(
+            "/api/v1/auth/login",
+            json={"username": Config.OPERATOR_USERNAME, "password": Config.OPERATOR_PASSWORD},
+        ).get_json()["access_token"]
+        demo_block = c.post(
+            "/api/v1/devices/retroguard-demo-001/relay",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            json={"desired_state": "ON"},
+        )
+        assert demo_block.status_code == 403
+        assert demo_block.get_json()["error"] == "SIMULATOR_HARDWARE_ISOLATION"
+
+        # Seed 1 hardware frame and verify hardware snapshot + status endpoints match /health
+        hw_tel = c.post(
+            "/api/v1/telemetry",
+            headers={"X-Device-Key": Config.DEVICE_INGEST_KEY},
+            json={
+                "device_id": "retroguard-hw-001",
+                "sample_id": "optb-hw-seed-1",
+                "source": "hardware",
+                "timestamp": _iso(datetime.now(timezone.utc)),
+                "voltage": 6.0,
+                "current": 0.0,
+                "temperature": 26.8,
+                "vibration": 0.003,
+                "relay_status": "UNKNOWN",
+            },
+        )
+        assert hw_tel.status_code == 201
+        hw_snap = c.get("/api/v1/devices/retroguard-hw-001/live-snapshot?source=hardware")
+        assert hw_snap.status_code == 200
+        assert hw_snap.get_json()["physical_relay_control_enabled"] is True
+        hw_status = c.get("/api/v1/devices/retroguard-hw-001/status")
+        assert hw_status.status_code == 200
+        assert hw_status.get_json()["physical_relay_control_enabled"] is True
+    with app_armed.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+
 
 
 
