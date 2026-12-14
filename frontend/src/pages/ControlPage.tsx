@@ -35,11 +35,15 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
     hwLatestReading?.current !== null && hwLatestReading?.current !== undefined
       ? `${hwOperatingStatus} (${hwLatestReading.current.toFixed(3)} A • ${(hwLatestReading.power_w ?? 0).toFixed(2)} W)`
       : hwOperatingStatus;
-  const isHwVisualOn =
-    physicalEnabled &&
-    latestHwCmd?.command_mode === "physical" &&
-    (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
-    latestHwCmd.requested_state === "ON";
+  const isHwVisualOn = physicalEnabled
+    ? latestHwCmd?.command_mode === "physical" &&
+      (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
+      latestHwCmd.requested_state === "ON"
+    : isHwDryRunBusy && hwDryRunState.targetState
+      ? hwDryRunState.targetState === "ON"
+      : latestHwCmd?.command_mode === "dry_run" &&
+        (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed") &&
+        latestHwCmd.requested_state === "ON";
   const displayTarget = cmdState.targetRelay ?? simRelay;
   const isVisualOn = isHardwareMode ? isHwVisualOn : displayTarget === "ON";
   const reducedMotion = store.settings?.reduced_motion ?? false;
@@ -181,24 +185,28 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                   isHardwareMode
                     ? physicalEnabled
                       ? "bg-emerald-100 text-emerald-800"
-                      : "bg-amber-100 text-amber-800"
+                      : "bg-sky-100 text-sky-800"
                     : "bg-violet-100 text-violet-800"
                 }`}
               >
                 {isHardwareMode
                   ? physicalEnabled
                     ? "Hardware Control Armed (Supervised)"
-                    : "Physical Actuation Locked"
+                    : "Dry-Run Mode Only (D5 Locked)"
                   : "Simulation Control Only"}
               </span>
               <h3 className="mt-1 font-display text-base font-bold text-slate-900">
-                {isHardwareMode ? "Physical DC Motor ON / OFF Switch" : "Demo Appliance ON / OFF Switch"}
+                {isHardwareMode
+                  ? physicalEnabled
+                    ? "Physical DC Motor ON / OFF Switch"
+                    : "Hardware ON / OFF Switch (Dry-Run Only)"
+                  : "Demo Appliance ON / OFF Switch"}
               </h3>
               <p className="text-xs text-slate-500">
                 {isHardwareMode
                   ? physicalEnabled
                     ? "Authenticated operator control for retroguard-hw-001. Commanded state and INA219 load readings are tracked separately."
-                    : "Hardware Mode is active (retroguard-hw-001). Physical GPIO switching stays locked OFF pending instructor electrical safety verification."
+                    : "Physical GPIO actuation on D5 stays locked OFF pending instructor authorization. This switch queues non-actuating dry-run commands to retroguard-hw-001."
                   : "Updates simulated relay state in backend database for the Virtual Arduino client."}
               </p>
             </div>
@@ -207,13 +215,13 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
             <div className="flex flex-col items-end gap-1.5">
               <button
                 type="button"
-                disabled={isHardwareMode ? !physicalEnabled || isHwDryRunBusy : isBusy}
+                disabled={isHardwareMode ? isHwDryRunBusy : isBusy}
                 aria-busy={isHardwareMode ? isHwDryRunBusy : isBusy}
                 aria-label={
                   isHardwareMode
-                    ? !physicalEnabled
-                      ? "Physical relay switch locked pending instructor safety verification"
-                      : `Toggle physical DC motor ${isVisualOn ? "OFF" : "ON"}`
+                    ? physicalEnabled
+                      ? `Toggle physical DC motor ${isVisualOn ? "OFF" : "ON"}`
+                      : `Toggle non-actuating dry-run test ${isVisualOn ? "OFF" : "ON"} (D5 actuation disabled)`
                     : isBusy
                       ? displayTarget === "ON"
                         ? "Starting simulated appliance"
@@ -222,18 +230,22 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                 }
                 onClick={() =>
                   isHardwareMode
-                    ? triggerHardwarePhysical(isVisualOn ? "OFF" : "ON", false)
+                    ? physicalEnabled
+                      ? triggerHardwarePhysical(isVisualOn ? "OFF" : "ON", false)
+                      : triggerHardwareDryRun(isVisualOn ? "OFF" : "ON")
                     : toggleDemoRelay(isVisualOn ? "OFF" : "ON")
                 }
                 aria-pressed={isVisualOn}
                 className={`relative flex h-11 w-24 items-center rounded-full p-1 transition-colors duration-150 disabled:cursor-not-allowed ${
-                  isHardwareMode && !physicalEnabled ? "opacity-50" : ""
-                } ${
                   (isHardwareMode ? isHwDryRunBusy : isBusy)
                     ? "bg-blue-500 ring-2 ring-blue-300 ring-offset-1"
-                    : isVisualOn
-                      ? "bg-emerald-500"
-                      : "bg-slate-300"
+                    : isHardwareMode && !physicalEnabled
+                      ? isVisualOn
+                        ? "bg-sky-600"
+                        : "bg-slate-300"
+                      : isVisualOn
+                        ? "bg-emerald-500"
+                        : "bg-slate-300"
                 }`}
               >
                 <motion.span
@@ -245,9 +257,13 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
                   className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white shadow-sm ${
                     (isHardwareMode ? isHwDryRunBusy : isBusy)
                       ? "text-blue-600"
-                      : isVisualOn
-                        ? "text-emerald-600"
-                        : "text-slate-500"
+                      : isHardwareMode && !physicalEnabled
+                        ? isVisualOn
+                          ? "text-sky-600"
+                          : "text-slate-500"
+                        : isVisualOn
+                          ? "text-emerald-600"
+                          : "text-slate-500"
                   }`}
                 >
                   {(isHardwareMode ? isHwDryRunBusy : isBusy) ? (
@@ -263,11 +279,16 @@ export function ControlPage({ store }: { store: RetroGuardStore }) {
               </button>
               <span className="text-[11px] font-semibold text-slate-600" aria-live="polite">
                 {isHardwareMode
-                  ? !physicalEnabled
-                    ? "Locked (D5 OFF)"
-                    : isHwDryRunBusy
+                  ? physicalEnabled
+                    ? isHwDryRunBusy
                       ? `Commanding ${hwDryRunState.targetState}...`
                       : `Relay Sense: ${confirmedRelay}`
+                    : isHwDryRunBusy
+                      ? `Dry-Run ${hwDryRunState.targetState}...`
+                      : latestHwCmd?.command_mode === "dry_run" &&
+                          (latestHwCmd.status === "acknowledged" || latestHwCmd.status === "confirmed")
+                        ? `Dry-Run ACK: ${latestHwCmd.requested_state} (D5 OFF)`
+                        : "Dry-Run Ready (D5 OFF)"
                   : cmdState.status === "sending"
                     ? displayTarget === "ON"
                       ? "Starting..."
