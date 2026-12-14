@@ -37,6 +37,8 @@ class SensorReading(db.Model):
     data_quality = db.Column(db.String(24), nullable=False, default="valid")
     quality_notes = db.Column(db.Text, nullable=True)
     scenario = db.Column(db.String(64), nullable=True)
+    relay_demo_status = db.Column(db.String(16), nullable=True)
+    relay_demo_remaining_seconds = db.Column(db.Integer, nullable=True)
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +60,8 @@ class SensorReading(db.Model):
             "data_quality": self.data_quality,
             "quality_notes": self.quality_notes,
             "scenario": self.scenario,
+            "relay_demo_status": self.relay_demo_status,
+            "relay_demo_remaining_seconds": self.relay_demo_remaining_seconds,
         }
 
 

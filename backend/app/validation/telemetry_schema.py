@@ -7,6 +7,7 @@ import re
 
 VALID_SOURCES = {"simulator", "hardware"}
 VALID_RELAY_STATES = {"ON", "OFF", "UNKNOWN"}
+VALID_RELAY_DEMO_STATES = {"ON", "OFF"}
 DEVICE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{2,64}$")
 SAMPLE_ID_RE = re.compile(r"^[a-zA-Z0-9._:-]{2,128}$")
 
@@ -32,6 +33,8 @@ class ValidatedTelemetry:
     vibration: float | None
     relay_status: str
     scenario: str | None
+    relay_demo_status: str | None
+    relay_demo_remaining_seconds: int | None
     is_valid: bool
     data_quality: str
     quality_notes: str | None
@@ -140,6 +143,38 @@ def validate_telemetry_payload(payload: object) -> ValidatedTelemetry:
             raise TelemetrySchemaError("Optional field 'scenario' must be a string.")
         scenario = scenario.strip()[:64] or None
 
+    raw_demo_status = payload.get("relay_demo_status")
+    relay_demo_status: str | None = None
+    if raw_demo_status is not None:
+        if not isinstance(raw_demo_status, str) or raw_demo_status.strip().upper() not in VALID_RELAY_DEMO_STATES:
+            raise TelemetrySchemaError(
+                "Optional field 'relay_demo_status' must be 'ON' or 'OFF'.",
+                {"relay_demo_status": raw_demo_status},
+            )
+        relay_demo_status = raw_demo_status.strip().upper()
+
+    raw_demo_remaining = payload.get("relay_demo_remaining_seconds")
+    relay_demo_remaining_seconds: int | None = None
+    if raw_demo_remaining is not None:
+        if isinstance(raw_demo_remaining, bool) or not isinstance(raw_demo_remaining, (int, float)):
+            raise TelemetrySchemaError(
+                "Optional field 'relay_demo_remaining_seconds' must be an integer between 0 and 30.",
+                {"relay_demo_remaining_seconds": raw_demo_remaining},
+            )
+        rem_float = float(raw_demo_remaining)
+        if not math.isfinite(rem_float) or not rem_float.is_integer():
+            raise TelemetrySchemaError(
+                "Optional field 'relay_demo_remaining_seconds' must be a whole integer between 0 and 30.",
+                {"relay_demo_remaining_seconds": raw_demo_remaining},
+            )
+        rem_int = int(rem_float)
+        if rem_int < 0 or rem_int > 30:
+            raise TelemetrySchemaError(
+                "Optional field 'relay_demo_remaining_seconds' must be between 0 and 30.",
+                {"relay_demo_remaining_seconds": raw_demo_remaining},
+            )
+        relay_demo_remaining_seconds = rem_int
+
     missing_fields: list[str] = []
     invalid_fields: list[str] = []
     notes: list[str] = []
@@ -171,6 +206,8 @@ def validate_telemetry_payload(payload: object) -> ValidatedTelemetry:
         vibration=vibration,
         relay_status=relay_status,
         scenario=scenario,
+        relay_demo_status=relay_demo_status,
+        relay_demo_remaining_seconds=relay_demo_remaining_seconds,
         is_valid=is_valid,
         data_quality=data_quality,
         quality_notes="; ".join(notes) if notes else None,

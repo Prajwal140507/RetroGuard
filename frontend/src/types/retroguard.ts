@@ -65,6 +65,8 @@ export interface SensorReading {
   data_quality: "valid" | "partial" | "invalid";
   quality_notes: string | null;
   scenario: string | null;
+  relay_demo_status?: "ON" | "OFF" | null;
+  relay_demo_remaining_seconds?: number | null;
 }
 
 export interface LatestTelemetryResponse {

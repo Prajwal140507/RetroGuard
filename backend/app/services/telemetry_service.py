@@ -225,6 +225,8 @@ def ingest_telemetry(payload: object) -> tuple[dict, int]:
         data_quality=validated.data_quality,
         quality_notes=validated.quality_notes,
         scenario=validated.scenario,
+        relay_demo_status=validated.relay_demo_status,
+        relay_demo_remaining_seconds=validated.relay_demo_remaining_seconds,
     )
     db.session.add(reading)
     db.session.flush()

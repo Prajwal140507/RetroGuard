@@ -214,3 +214,122 @@ def test_history_source_separation_and_csv_export(client, device_headers):
     assert csv_resp.status_code == 200
     assert "text/csv" in csv_resp.content_type
     assert "voltage_V,current_A,temperature_C,vibration_g_rms,power_W" in csv_resp.get_data(as_text=True)
+
+
+def test_automatic_relay_demo_telemetry_fields_and_isolation(app, client, device_headers):
+    """Verify optional relay_demo_status and relay_demo_remaining_seconds validation, storage, and isolation."""
+    now = datetime.now(timezone.utc)
+    assert app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] is False
+
+    # 1. Valid frame with ON + 28s remaining
+    res_on = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-demo-on-1",
+            "source": "hardware",
+            "timestamp": _iso(now - timedelta(seconds=2)),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 27.0,
+            "vibration": 0.003,
+            "relay_status": "UNKNOWN",
+            "relay_demo_status": "on",
+            "relay_demo_remaining_seconds": 28,
+        },
+    )
+    assert res_on.status_code == 201
+    r_on = res_on.get_json()["reading"]
+    assert r_on["relay_demo_status"] == "ON"
+    assert r_on["relay_demo_remaining_seconds"] == 28
+    # Actual relay feedback & operating status must remain isolated from simulated demo state
+    assert r_on["relay_status"] == "UNKNOWN"
+    assert r_on["operating_status"] == "IDLE"
+
+    # 2. Valid frame with OFF + 0s boundary
+    res_off = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-demo-off-1",
+            "source": "hardware",
+            "timestamp": _iso(now),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 27.1,
+            "vibration": 0.002,
+            "relay_status": "UNKNOWN",
+            "relay_demo_status": "OFF",
+            "relay_demo_remaining_seconds": 0,
+        },
+    )
+    assert res_off.status_code == 201
+    r_off = res_off.get_json()["reading"]
+    assert r_off["relay_demo_status"] == "OFF"
+    assert r_off["relay_demo_remaining_seconds"] == 0
+    assert r_off["relay_status"] == "UNKNOWN"
+
+    # Verify persistence across /latest, /live-snapshot, and /history
+    latest = client.get("/api/v1/devices/retroguard-hw-001/latest?source=hardware").get_json()
+    assert latest["reading"]["relay_demo_status"] == "OFF"
+    assert latest["reading"]["relay_demo_remaining_seconds"] == 0
+    assert latest["device"]["last_relay_status"] == "UNKNOWN"
+
+    snap = client.get("/api/v1/devices/retroguard-hw-001/live-snapshot?source=hardware").get_json()
+    assert snap["latest"]["reading"]["relay_demo_status"] == "OFF"
+    assert snap["physical_relay_control_enabled"] is False
+
+    hist = client.get("/api/v1/devices/retroguard-hw-001/history?source=hardware&limit=5").get_json()
+    assert len(hist["readings"]) == 2
+    assert {r["relay_demo_status"] for r in hist["readings"]} == {"ON", "OFF"}
+
+    # 3. Legacy/standard frame without relay_demo fields still works
+    res_omitted = client.post(
+        "/api/v1/telemetry",
+        headers=device_headers,
+        json={
+            "device_id": "retroguard-hw-001",
+            "sample_id": "hw-no-demo-1",
+            "source": "hardware",
+            "timestamp": _iso(now + timedelta(seconds=2)),
+            "voltage": 6.0,
+            "current": 0.0,
+            "temperature": 27.1,
+            "vibration": 0.003,
+            "relay_status": "UNKNOWN",
+        },
+    )
+    assert res_omitted.status_code == 201
+    assert res_omitted.get_json()["reading"]["relay_demo_status"] is None
+    assert res_omitted.get_json()["reading"]["relay_demo_remaining_seconds"] is None
+
+    # 4. Invalid relay_demo values rejected cleanly (400 VALIDATION_ERROR)
+    for bad_fields in (
+        {"relay_demo_status": "UNKNOWN"},
+        {"relay_demo_status": 1},
+        {"relay_demo_remaining_seconds": -1},
+        {"relay_demo_remaining_seconds": 31},
+        {"relay_demo_remaining_seconds": True},
+        {"relay_demo_remaining_seconds": 12.5},
+        {"relay_demo_remaining_seconds": "20"},
+    ):
+        bad = client.post(
+            "/api/v1/telemetry",
+            headers=device_headers,
+            json={
+                "device_id": "retroguard-hw-001",
+                "sample_id": f"hw-bad-demo-{len(bad_fields)}-{hash(frozenset(bad_fields.items()))}",
+                "source": "hardware",
+                "timestamp": _iso(now + timedelta(seconds=4)),
+                "voltage": 6.0,
+                "current": 0.0,
+                "temperature": 27.0,
+                "vibration": 0.003,
+                "relay_status": "UNKNOWN",
+                **bad_fields,
+            },
+        )
+        assert bad.status_code == 400
+        assert bad.get_json()["error"] == "VALIDATION_ERROR"

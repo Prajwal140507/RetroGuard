@@ -18,6 +18,7 @@ import {
   VoltageIcon,
 } from "../animations/SensorIcons";
 import { SensorCard } from "../components/SensorCard";
+import { AutomaticRelayDemoCard } from "../components/AutomaticRelayDemoCard";
 import { EmptyStateCard, LoadingSkeletonGrid, StatusBanner } from "../components/UiStates";
 import type { RetroGuardStore } from "../hooks/useRetroGuardData";
 import type { ScreenId } from "../types/retroguard";
@@ -382,6 +383,18 @@ export function DashboardPage({ store, onNavigate }: DashboardPageProps) {
             isStale={false}
             reducedMotion={reducedMotion}
             delayIndex={6}
+          />
+        </div>
+
+        {/* Separate 30s Automatic Relay Demo Card (non-physical, isolated from motor operation) */}
+        <div className="lg:col-span-12">
+          <AutomaticRelayDemoCard
+            reading={reading}
+            isOnline={isOnline}
+            isStale={isStale}
+            isCachedFallback={store.isCachedFallback}
+            timezone={tz}
+            reducedMotion={reducedMotion}
           />
         </div>
 
