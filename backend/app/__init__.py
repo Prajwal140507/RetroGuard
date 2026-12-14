@@ -6,13 +6,17 @@ import os
 import sys
 from pathlib import Path
 import click
-from flask import Flask, jsonify
+from flask import Flask, current_app, jsonify
 from werkzeug.exceptions import HTTPException
 
 from app.config import Config, resolve_physical_relay_control
 from app.extensions import cors, db, limiter, migrate
 from app.routes import register_blueprints
-from app.services.auth_service import ensure_default_operator
+from app.services.auth_service import (
+    ensure_default_operator,
+    get_operator_auth_diagnostics,
+    upsert_operator_account,
+)
 from app.services.telemetry_service import ensure_default_device_seeded, seed_demo_dataset
 
 
@@ -44,9 +48,13 @@ def create_app(config_class: type[Config] = Config, initialize_seed: bool = True
     app = Flask(__name__)
     app.config.from_object(config_class)
     if not app.config.get("TESTING"):
+        app.config["FLASK_ENV"] = os.getenv("FLASK_ENV", "development").lower()
+        app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", app.config["SECRET_KEY"])
         app.config["ALLOW_PHYSICAL_RELAY_CONTROL"] = resolve_physical_relay_control(
             os.getenv("ALLOW_PHYSICAL_RELAY_CONTROL")
         )
+        app.config["OPERATOR_USERNAME"] = os.getenv("OPERATOR_USERNAME", "operator").strip() or "operator"
+        app.config["OPERATOR_PASSWORD"] = os.getenv("OPERATOR_PASSWORD", "retroguard-demo-pass")
     app.json.sort_keys = False
     if not app.config.get("TESTING"):
         config_class.validate_production_safety()
@@ -137,26 +145,25 @@ def _register_cli_commands(app: Flask) -> None:
         print(f"Seeded demonstration dataset: {summary}")
 
     @app.cli.command("reset-operator")
-    @click.option("--username", default="operator", help="Operator username to create or update.")
-    @click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True, help="New operator password.")
-    def reset_operator_command(username: str, password: str):
-        """Initialize or reset local operator sign-in credentials."""
-        from werkzeug.security import generate_password_hash
-        from app.models import AuthorizedUser
-
-        user = AuthorizedUser.query.filter_by(username=username).first()
-        if user is None:
-            user = AuthorizedUser(
-                username=username,
-                password_hash=generate_password_hash(password),
-                role="operator",
-                is_active=True,
-            )
-            db.session.add(user)
-            action = "created"
+    @click.option("--username", default=None, help="Operator username to create or update (defaults to OPERATOR_USERNAME).")
+    @click.option("--password", default=None, help="New operator password (prompts if omitted unless --from-env is set).")
+    @click.option("--from-env", is_flag=True, help="Synchronize operator account non-interactively from OPERATOR_USERNAME/OPERATOR_PASSWORD.")
+    def reset_operator_command(username: str | None, password: str | None, from_env: bool):
+        """Initialize or reset operator sign-in credentials."""
+        if from_env:
+            target_username = (current_app.config.get("OPERATOR_USERNAME") or "operator").strip() or "operator"
+            target_password = str(current_app.config.get("OPERATOR_PASSWORD") or "")
+            if not target_password:
+                raise click.ClickException("OPERATOR_PASSWORD is not set in environment.")
         else:
-            user.password_hash = generate_password_hash(password)
-            user.is_active = True
-            action = "updated"
-        db.session.commit()
-        print(f"Operator account '{username}' {action} successfully.")
+            default_user = (current_app.config.get("OPERATOR_USERNAME") or "operator").strip() or "operator"
+            target_username = (username or default_user).strip() or "operator"
+            target_password = password or click.prompt("Password", hide_input=True, confirmation_prompt=True)
+
+        action = upsert_operator_account(target_username, target_password)
+        print(f"Operator account '{target_username}' {action} successfully.")
+
+    @app.cli.command("verify-operator")
+    def verify_operator_command():
+        """Verify operator account sync status using strictly boolean diagnostics."""
+        print(json.dumps(get_operator_auth_diagnostics()))

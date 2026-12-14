@@ -8,7 +8,9 @@ from app.extensions import db, limiter
 from app.services.auth_service import (
     _is_valid_operator_request,
     authenticate_operator,
+    get_operator_auth_diagnostics,
     issue_operator_token,
+    require_operator_auth,
 )
 
 health_bp = Blueprint("health", __name__, url_prefix="/api/v1")
@@ -24,6 +26,18 @@ def health_check():
     except Exception:
         db_ok = False
 
+    operator_auth_synced = False
+    if db_ok:
+        try:
+            diag = get_operator_auth_diagnostics()
+            operator_auth_synced = bool(
+                diag["operator_exists"]
+                and diag["operator_is_active"]
+                and diag["password_hash_matches_env"]
+            )
+        except Exception:
+            operator_auth_synced = False
+
     status_code = 200 if db_ok else 503
     return (
         jsonify(
@@ -33,6 +47,7 @@ def health_check():
                 "version": current_app.config["APP_VERSION"],
                 "database": "connected" if db_ok else "error",
                 "physical_relay_control_enabled": current_app.config["ALLOW_PHYSICAL_RELAY_CONTROL"],
+                "operator_auth_synced": operator_auth_synced,
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             }
         ),
@@ -89,3 +104,10 @@ def check_session():
     """Inspect whether the current request carries valid operator credentials."""
     ok, actor = _is_valid_operator_request()
     return jsonify({"authenticated": ok, "operator": actor}), 200
+
+
+@health_bp.get("/auth/diagnostics")
+@require_operator_auth
+def operator_auth_diagnostics():
+    """Return strictly boolean operator sync diagnostics (never secrets or hashes)."""
+    return jsonify(get_operator_auth_diagnostics()), 200

@@ -920,6 +920,177 @@ def test_option_b_physical_relay_env_resolution_is_fail_closed(monkeypatch, tmp_
         db.engine.dispose()
 
 
+def test_operator_env_credentials_sync_and_reset_cli(monkeypatch, tmp_path):
+    """Verify updated OPERATOR_USERNAME/OPERATOR_PASSWORD override stale DB hashes and reset-operator works."""
+    from app import create_app
+    from app.config import Config
+    from app.extensions import db
+
+    db_uri = f"sqlite:///{(tmp_path / 'op_sync.db').as_posix()}"
+
+    class ProdAuthSyncConfig(Config):
+        TESTING = False
+        RATELIMIT_ENABLED = False
+        AI_AUTO_TRAIN = False
+        SQLALCHEMY_DATABASE_URI = db_uri
+
+    # 1. Seed initial database with legacy/initial production credentials
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "test-prod-secret-key-alpha-123456")
+    monkeypatch.setenv("DEVICE_INGEST_KEY", "test-prod-device-key-alpha-123456")
+    monkeypatch.setenv("ADMIN_API_KEY", "test-prod-admin-key-alpha-123456")
+    monkeypatch.setenv("OPERATOR_USERNAME", "operator")
+    monkeypatch.setenv("OPERATOR_PASSWORD", "OldRotatedPass!2026")
+    monkeypatch.delenv("ALLOW_PHYSICAL_RELAY_CONTROL", raising=False)
+
+    app_initial = create_app(config_class=ProdAuthSyncConfig, initialize_seed=True)
+    with app_initial.test_client() as c:
+        ok_old = c.post("/api/v1/auth/login", json={"username": "operator", "password": "OldRotatedPass!2026"})
+        assert ok_old.status_code == 200
+    with app_initial.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    # 2. Rotate OPERATOR_PASSWORD & OPERATOR_USERNAME in env and restart against existing DB
+    monkeypatch.setenv("OPERATOR_USERNAME", "nie_operator ")
+    monkeypatch.setenv("OPERATOR_PASSWORD", "NewProdStrongPass#987")
+    app_rotated = create_app(config_class=ProdAuthSyncConfig, initialize_seed=True)
+    with app_rotated.test_client() as c:
+        # Stale old password must be rejected
+        stale = c.post("/api/v1/auth/login", json={"username": "nie_operator", "password": "OldRotatedPass!2026"})
+        assert stale.status_code == 401
+        assert stale.get_json()["error"] == "INVALID_CREDENTIALS"
+
+        # Invalid username/password rejected cleanly
+        bad_user = c.post("/api/v1/auth/login", json={"username": "wrong-user", "password": "NewProdStrongPass#987"})
+        assert bad_user.status_code == 401
+        missing = c.post("/api/v1/auth/login", json={"username": "nie_operator", "password": ""})
+        assert missing.status_code == 400
+
+        # Valid new env credentials (even with surrounding spaces on username) succeed
+        ok_new = c.post("/api/v1/auth/login", json={"username": " nie_operator ", "password": "NewProdStrongPass#987"})
+        assert ok_new.status_code == 200
+        tok = ok_new.get_json()["access_token"]
+        assert ok_new.get_json()["user"]["username"] == "nie_operator"
+
+        # Protected settings endpoint works with token while physical relay lock stays enforced (403)
+        upd = c.put(
+            "/api/v1/settings",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"device_id": "retroguard-demo-001", "tariff_inr_per_kwh": 8.25},
+        )
+        assert upd.status_code == 200
+        locked = c.post(
+            "/api/v1/devices/retroguard-hw-001/relay",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"desired_state": "ON"},
+        )
+        assert locked.status_code == 403
+        assert locked.get_json()["error"] == "PHYSICAL_CONTROL_DISABLED"
+
+        # Safe boolean diagnostics (never exposes secrets/hashes)
+        h_synced = c.get("/api/v1/health")
+        assert h_synced.status_code == 200
+        assert h_synced.get_json()["operator_auth_synced"] is True
+
+        diag_unauth = c.get("/api/v1/auth/diagnostics")
+        assert diag_unauth.status_code == 401
+        diag_auth = c.get("/api/v1/auth/diagnostics", headers={"Authorization": f"Bearer {tok}"})
+        assert diag_auth.status_code == 200
+        diag_json = diag_auth.get_json()
+        assert set(diag_json.keys()) == {
+            "operator_exists",
+            "operator_is_active",
+            "env_username_configured",
+            "env_password_configured",
+            "password_hash_matches_env",
+        }
+        assert all(isinstance(v, bool) and v is True for v in diag_json.values())
+
+        # CLI `reset-operator --from-env`, `verify-operator`, and explicit `--password` all succeed
+        runner = app_rotated.test_cli_runner()
+        cli_verify = runner.invoke(args=["verify-operator"])
+        assert cli_verify.exit_code == 0
+        assert '"password_hash_matches_env": true' in cli_verify.output
+
+        cli_env = runner.invoke(args=["reset-operator", "--from-env"])
+        assert cli_env.exit_code == 0
+        assert "nie_operator" in cli_env.output
+
+        cli_pw = runner.invoke(args=["reset-operator", "--username", "cli_op", "--password", "CliResetPass!456"])
+        assert cli_pw.exit_code == 0
+        ok_cli = c.post("/api/v1/auth/login", json={"username": "cli_op", "password": "CliResetPass!456"})
+        assert ok_cli.status_code == 200
+    with app_rotated.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+    # 3. Cross-process production `run:app` reproduction: outdated hash in DB is synced at startup & committed to disk
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    backend_dir = str(Path(__file__).resolve().parent.parent)
+    sub_db = tmp_path / "cross_proc_prod.db"
+    sub_env = os.environ.copy()
+    sub_env.update(
+        {
+            "FLASK_ENV": "production",
+            "DATABASE_URL": f"sqlite:///{sub_db.as_posix()}",
+            "SECRET_KEY": "test-prod-secret-key-beta-123456",
+            "DEVICE_INGEST_KEY": "test-prod-device-key-beta-123456",
+            "ADMIN_API_KEY": "test-prod-admin-key-beta-123456",
+            "OPERATOR_USERNAME": "operator",
+            "OPERATOR_PASSWORD": "InitialStalePassword!1",
+            "AI_AUTO_TRAIN": "false",
+        }
+    )
+    seed_proc = subprocess.run(
+        [sys.executable, "-c", "import run; c=run.app.test_client(); assert c.post('/api/v1/auth/login', json={'username':'operator','password':'InitialStalePassword!1'}).status_code==200"],
+        cwd=backend_dir,
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert seed_proc.returncode == 0, seed_proc.stderr
+
+    sub_env["OPERATOR_PASSWORD"] = "RotatedFreshPassword!2"
+    sync_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import run; c=run.app.test_client(); "
+                "assert c.get('/api/v1/health').get_json()['operator_auth_synced'] is True; "
+                "assert c.post('/api/v1/auth/login', json={'username':'operator','password':'InitialStalePassword!1'}).status_code==401; "
+                "assert c.post('/api/v1/auth/login', json={'username':'operator','password':'RotatedFreshPassword!2'}).status_code==200"
+            ),
+        ],
+        cwd=backend_dir,
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sync_proc.returncode == 0, sync_proc.stderr
+
+    # 4. Local dev restart without env vars preserves manual CLI reset password (does not overwrite with default demo pass)
+    monkeypatch.setenv("FLASK_ENV", "development")
+    monkeypatch.delenv("OPERATOR_USERNAME", raising=False)
+    monkeypatch.delenv("OPERATOR_PASSWORD", raising=False)
+    app_dev = create_app(config_class=ProdAuthSyncConfig, initialize_seed=True)
+    with app_dev.test_client() as c:
+        ok_cli_preserved = c.post("/api/v1/auth/login", json={"username": "cli_op", "password": "CliResetPass!456"})
+        assert ok_cli_preserved.status_code == 200
+        default_blocked = c.post("/api/v1/auth/login", json={"username": "operator", "password": "retroguard-demo-pass"})
+        assert default_blocked.status_code == 401
+    with app_dev.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+
 
 
 
